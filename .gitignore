@@ -1,0 +1,37 @@
+# Private development workspace
+/docs/
+/experiments/
+/scratch/
+/debug/
+/tmp/
+/.claude/
+/.codex/
+/.cursor/
+
+# Build and dependencies
+node_modules/
+.next/
+out/
+.vercel/
+*.tsbuildinfo
+next-env.d.ts
+
+# Test artifacts
+coverage/
+playwright-report/
+test-results/
+playwright/.cache/
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Secrets and local artifacts
+.env*
+!.env.example
+*.log
+*.pem
+.DS_Store
