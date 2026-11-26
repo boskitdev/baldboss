@@ -2,6 +2,7 @@ import "server-only";
 import { auth, currentUser } from "@clerk/nextjs/server";
 import { notFound, redirect } from "next/navigation";
 import { cache } from "react";
+import { z } from "zod";
 import { and, eq } from "drizzle-orm";
 import { provisionUser } from "@/modules/users/provision.server";
 import { getDatabase } from "@/integrations/database/client.server";
@@ -24,6 +25,7 @@ export async function requireAdmin() {
 }
 export async function requireSessionOwner(sessionId: string) {
   const user = await requireUser();
+  if (!z.uuid().safeParse(sessionId).success) notFound();
   const [session] = await getDatabase().select().from(sessions).where(and(eq(sessions.id, sessionId),eq(sessions.userId,user.id))).limit(1);
   if (!session) notFound();
   return session;

@@ -1,5 +1,6 @@
 import "server-only";
 import {neon} from "@neondatabase/serverless";
 import {drizzle} from "drizzle-orm/neon-http";
+import { databaseUrl } from "./target.server";
 import * as schema from "./schema";
-export function getDatabase(){const url=process.env.DATABASE_URL;if(!url)throw new Error("Database is not configured");return drizzle(neon(url), { schema });}
+export function getDatabase(){const url=databaseUrl();return drizzle(neon(url), { schema });}

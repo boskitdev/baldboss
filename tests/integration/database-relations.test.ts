@@ -14,16 +14,16 @@ describe("database relational schema", () => {
   for (const [table, meta] of Object.entries(config.tables)) {
     for (const relation of Object.keys(meta.relations)) {
       it(`compiles ${table}.${relation}`, () => {
-        const query = (mock.query as any)[table].findMany({limit: 1, with: {[relation]: true}});
+        const query = (mock.query as Record<string, typeof mock.query.users>)[table].findMany({limit: 1, with: {[relation]: true}});
         expect(query.toSQL().sql).toMatch(/select/i);
       });
     }
   }
-  if (process.env.VERCEL === "1" && process.env.DATABASE_URL) {
+  if (process.env.BALDBOSS_RUN_DB_TESTS === "1" && process.env.BALDBOSS_PREVIEW_ISOLATED === "1" && process.env.DATABASE_URL) {
     it("executes all declared relational queries against Neon", async () => {
       const db = drizzle(neon(process.env.DATABASE_URL!), {schema});
       for (const [table, meta] of Object.entries(config.tables)) {
-        await (db.query as any)[table].findMany({limit: 1, with: Object.fromEntries(Object.keys(meta.relations).map(key => [key,true]))});
+        await (db.query as Record<string, typeof db.query.users>)[table].findMany({limit: 1, with: Object.fromEntries(Object.keys(meta.relations).map(key => [key,true]))});
       }
     }, 60000);
   }

@@ -3,6 +3,7 @@ import { eq } from "drizzle-orm";
 import { withDatabase } from "@/integrations/database/transaction.server";
 import { usageDefaults } from "@/config/policies";
 import { users, usageLedger } from "@/integrations/database/schema";
+export class AccountUnavailableError extends Error { constructor(){super("Account unavailable");this.name="AccountUnavailableError";} }
 export async function provisionUser(clerkUserId:string,email:string|null,displayName:string|null){
  const admin=(process.env.ADMIN_USER_IDS??"").split(",").map(x=>x.trim()).includes(clerkUserId);
  return withDatabase(db=>db.transaction(async tx=>{
@@ -13,7 +14,7 @@ export async function provisionUser(clerkUserId:string,email:string|null,display
   }
   const [existing]=await tx.select().from(users).where(eq(users.clerkUserId,clerkUserId)).for("update");
   if(!existing)throw new Error("User provisioning conflict");
-  if(existing.status!=="active")throw new Error("Account unavailable");
+  if(existing.status!=="active")throw new AccountUnavailableError();
   const [updated]=await tx.update(users).set({email,displayName,role:admin?"admin":"user",updatedAt:new Date()}).where(eq(users.id,existing.id)).returning();
   return updated;
  }));

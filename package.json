@@ -16,7 +16,10 @@
     "db:verify:source": "node scripts/verify-schema-source.mjs",
     "db:verify:orm": "vitest run tests/integration/database-relations.test.ts",
     "build:verify": "npm run db:verify:source && npm run db:verify:orm && npm run typecheck && npm test && npm run db:verify && npm run build",
-    "db:seed": "node scripts/seed.mjs"
+    "db:seed": "node scripts/seed.mjs",
+    "lint": "eslint .",
+    "db:test": "vitest run tests/integration",
+    "db:test:constraints": "node scripts/test-db-constraints.mjs"
   },
   "engines": {
     "node": ">=22"
@@ -44,6 +47,8 @@
     "@tailwindcss/postcss": "^4.1.0",
     "postcss": "^8.5.0",
     "vitest": "^4.0.0",
-    "drizzle-kit": "^0.31.0"
+    "drizzle-kit": "^0.31.0",
+    "eslint": "^9.0.0",
+    "eslint-config-next": "^16.0.10"
   }
 }
