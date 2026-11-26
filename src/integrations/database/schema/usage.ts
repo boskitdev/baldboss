@@ -11,8 +11,8 @@ export const usageLedger=pgTable("usage_ledger",{
  grantedDeltaSeconds:integer("granted_delta_seconds").notNull().default(0),
  reservedDeltaSeconds:integer("reserved_delta_seconds").notNull().default(0),
  chargedDeltaSeconds:integer("charged_delta_seconds").notNull().default(0),
- reservedDeltaMicrousd:bigint("reserved_delta_microusd",{mode:"bigint"}).notNull().default(0n),
- chargedDeltaMicrousd:bigint("charged_delta_microusd",{mode:"bigint"}).notNull().default(0n),
+ reservedDeltaMicrousd:bigint("reserved_delta_microusd",{mode:"bigint"}).notNull().default(sql`0`),
+ chargedDeltaMicrousd:bigint("charged_delta_microusd",{mode:"bigint"}).notNull().default(sql`0`),
  idempotencyKey:text("idempotency_key").notNull().unique(),
  reason:text("reason").notNull(),
  createdAt:timestamp("created_at",{withTimezone:true}).notNull().defaultNow()
