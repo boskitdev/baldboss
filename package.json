@@ -10,7 +10,9 @@
     "test": "vitest run",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
-    "build:migrate": "npm run db:migrate && npm run build"
+    "build:migrate": "npm run db:check && npm run db:migrate && npm run db:verify && npm run build",
+    "db:check": "drizzle-kit check",
+    "db:verify": "node scripts/verify-db.mjs"
   },
   "engines": {
     "node": ">=22"
