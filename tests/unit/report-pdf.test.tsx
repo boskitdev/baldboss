@@ -1,0 +1,5 @@
+import {expect,it,vi} from "vitest";
+vi.mock("server-only",()=>({}));
+import {renderReportPdf} from "../../src/modules/reports/pdf.server";
+import {projectReport} from "../../src/modules/reports/projection";
+it("renders a real multipage A4 report with long text and source URL",async()=>{const raw={boss:{name:"Test Boss"},rubric:{name:"Test rubric",items:[]},original:{summary:"Long proposal. ".repeat(700),fields:{description:"Another section. ".repeat(400)}},revised:null,initial:null,final:null,comparison:null,verdict:null,contributions:[],research:[{claim:"Example",summary:"Evidence",sourceUrl:"https://example.test/"+"x".repeat(500),sourceTitle:"Example source",verificationStatus:"unverified"}],methodology:"Missing evidence is not zero.",transcript:"PRIVATE-TRANSCRIPT"};const r=projectReport(raw,"partial");expect(JSON.stringify(r)).not.toContain("PRIVATE-TRANSCRIPT");const pdf=await renderReportPdf(r);expect(pdf.subarray(0,5).toString()).toBe("%PDF-");expect(pdf.toString("latin1").match(/\/Type \/Page\b/g)?.length).toBeGreaterThan(1);expect(pdf.length).toBeGreaterThan(5000);},30000);
