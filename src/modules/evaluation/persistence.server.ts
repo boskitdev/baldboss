@@ -2,10 +2,11 @@ import "server-only";
 import { and,eq } from "drizzle-orm";
 import { z } from "zod";
 import { withDatabase } from "@/integrations/database/transaction.server";
-import { sessions,proposalRevisions,assessments,assessmentItems,researchFindings,sessionEvents } from "@/integrations/database/schema";
+import { sessions,proposalRevisions,assessments,assessmentItems,researchFindings,sessionEvents,users } from "@/integrations/database/schema";
 import { evaluate,runtimeRubricSchema,proposalSchema } from "./engine";
 export async function persistAssessment(ownerId:string,sessionId:string,expectedVersion:number,input:unknown){
  return withDatabase(db=>db.transaction(async tx=>{
+ const [u]=await tx.select().from(users).where(eq(users.id,z.uuid().parse(ownerId))).for("update");if(u?.status!=="active")throw Error("Account unavailable");
  const [s]=await tx.select().from(sessions).where(and(eq(sessions.id,z.uuid().parse(sessionId)),eq(sessions.userId,z.uuid().parse(ownerId)))).for("update");
  if(!s||s.status!=="active"||s.rowVersion!==expectedVersion||s.expiresAt<=new Date()||!s.processingDeadlineAt||s.processingDeadlineAt<=new Date())throw Error("Session unavailable or stale");
  const phase=s.processingState==="initial_assessment"?"initial":s.processingState==="final_assessment"?"final":null;
