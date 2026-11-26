@@ -19,9 +19,10 @@ export function createNapsterBrowserAdapter(options:Options){
     if(!active||tokenUsed)throw Error("No repeated provider connection admission");tokenUsed=true;
     const token=await options.getToken();if(!active)throw Error("Connection canceled");if(typeof token!=="string"||!token)throw Error("Invalid connection token");return token;
    },{
-    mountContainer:options.mountContainer,
+    layout:{type:"inline",mountContainer:options.mountContainer},
+    style:{view:"rectangle"},
     onSessionStatusChange:status,
-    onAvatarReady:yes=>{if(yes)status("readyVideo");},
+    onAvatarReady:yes=>{if(!yes)ready=false;},
     onData:raw=>sink.accept(options.connectionId,raw),
     onError:()=>status("failed"),
     onDestroy:()=>{ready=false;status("disconnected");},
