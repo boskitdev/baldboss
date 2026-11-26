@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { pgTable, uuid, text, integer, bigint, jsonb, boolean, numeric, unique, uniqueIndex, index, check, foreignKey, type AnyPgColumn } from "drizzle-orm/pg-core";
+import { pgTable, uuid, text, integer, jsonb, numeric, unique, index, check, foreignKey, type AnyPgColumn } from "drizzle-orm/pg-core";
 import { id, ts, created, arr, phase, assessmentStatus, itemStatus, origin, kind, contributionStatus, speaker } from "./shared";
 import { sessions, proposalRevisions, sid } from "./sessions";
 import { rubricItems } from "./rubrics";

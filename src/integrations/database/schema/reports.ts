@@ -1,5 +1,4 @@
-import { sql } from "drizzle-orm";
-import { pgTable, uuid, text, integer, bigint, jsonb, boolean, numeric, unique, uniqueIndex, index, check, foreignKey, type AnyPgColumn } from "drizzle-orm/pg-core";
+import { pgTable, uuid, text, integer, jsonb, unique, index, foreignKey } from "drizzle-orm/pg-core";
 import { id, ts, created, reportStatus } from "./shared";
 import { sid } from "./sessions";
 import { assessments } from "./evaluation";

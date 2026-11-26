@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { pgTable, uuid, text, integer, bigint, jsonb, boolean, numeric, unique, uniqueIndex, index, check, foreignKey, type AnyPgColumn } from "drizzle-orm/pg-core";
+import { pgTable, uuid, text, integer, unique, index, check, foreignKey, type AnyPgColumn } from "drizzle-orm/pg-core";
 import { id, ts, created, updated, obj, publication, versionState } from "./shared";
 import { criterionVersions } from "./criteria";
 export const rubrics=pgTable("rubrics",{id:id(),slug:text("slug").notNull().unique(),name:text("name").notNull(),description:text("description").notNull(),status:publication("status").notNull().default("draft"),currentVersionId:uuid("current_version_id"),archivedAt:ts("archived_at"),createdAt:created(),updatedAt:updated()},t=>[foreignKey({name:"rubrics_current_version_fk",columns:[t.id,t.currentVersionId],foreignColumns:[rubricVersions.rubricId,rubricVersions.id]})]);
