@@ -7,24 +7,32 @@ import {parseTool,toolRegistry} from "@/integrations/napster/tool-contracts";
 import {runtimeRubricSchema} from "@/modules/evaluation/engine";
 import {persistAssessment} from "@/modules/evaluation/persistence.server";
 import {recordResearch,proposeChange,updateContext} from "./lifecycle.server";
+import {getNapsterReadClient} from "@/integrations/napster/client.server";
+import {providerToolCall} from "@/integrations/napster/tool-auth";
+import {enterImprovement,enterVerdict} from "./lifecycle.server";
 import {finalizeReport} from "@/modules/reports/report.server";
 type Binding={ownerId:string;sessionId:string;connectionId:string};
 // No public route calls this. A verified provider callback must resolve the binding server-side.
 // Until provider callback authentication is validated, only isolated fixtures may invoke it.
 export async function executeBoundTool(binding:Binding,name:string,args:unknown,expectedVersion:number,invocationId:string){
  if(process.env.VERCEL_ENV!=="preview"||process.env.BALDBOSS_PREVIEW_ISOLATED!=="1"||process.env.BALDBOSS_RUN_DB_TESTS!=="1")throw Error("Provider tool callback gate closed");
+ return dispatchBoundTool(binding,name,args,expectedVersion,invocationId,false);
+}
+// Only the dedicated authenticated provider route may call this entry point.
+export async function executeAuthenticatedProviderTool(raw:unknown){const call=providerToolCall.parse(raw),id=call.metadata.tags.baldbossSession;const db=getDatabase();const [s]=await db.select().from(sessions).where(eq(sessions.id,id));if(!s||!s.providerConnectionId||s.status!=="active"||s.budgetPool!=="reserve"||(s.configSnapshot as {providerMode?:string}).providerMode!=="napster"||s.expiresAt<=new Date())throw Error("Provider session unavailable");const observed=await getNapsterReadClient().getSession(s.providerConnectionId);if(observed.status!=="started"||observed.tags?.baldbossSession!==id)throw Error("Provider binding unverified");return dispatchBoundTool({ownerId:s.userId,sessionId:id,connectionId:s.providerConnectionId},call.name,call.arguments,s.rowVersion,call.call_id,true);}
+async function dispatchBoundTool(binding:Binding,name:string,args:unknown,expectedVersion:number,invocationId:string,trusted:boolean){
  z.uuid().parse(binding.ownerId);z.uuid().parse(binding.sessionId);z.string().min(1).max(100).parse(invocationId);
  const parsed=parseTool(name,args);const db=getDatabase();
  const [s]=await db.select().from(sessions).where(and(eq(sessions.id,binding.sessionId),eq(sessions.userId,binding.ownerId),eq(sessions.providerConnectionId,binding.connectionId)));
  const [u]=await db.select().from(users).where(eq(users.id,binding.ownerId));
- if(!s||u?.status!=="active"||s.status!=="active"||s.rowVersion!==expectedVersion||s.expiresAt<=new Date()||(s.configSnapshot as {providerMode?:string}).providerMode!=="isolated-test")throw Error("Untrusted or stale provider binding");
+ if(!s||u?.status!=="active"||s.status!=="active"||s.rowVersion!==expectedVersion||s.expiresAt<=new Date()||(s.configSnapshot as {providerMode?:string}).providerMode!==(trusted?"napster":"isolated-test"))throw Error("Untrusted or stale provider binding");
  const rubric=runtimeRubricSchema.parse((s.configSnapshot as {rubric:unknown}).rubric),key="tool:"+invocationId;
  switch(name){
- case "get_session_state":return {stage:s.currentStage,processing:s.processingState,rowVersion:s.rowVersion,contextState:s.contextState,deadline:s.expiresAt.toISOString()};
+ case "get_session_state":return {stage:s.currentStage,processing:s.processingState,rowVersion:s.rowVersion,contextState:{collected:(s.contextState as {collected?:unknown}).collected??{}},deadline:s.expiresAt.toISOString()};
  case "get_evaluation_rubric":return rubric;
  case "update_context":{const v=toolRegistry.update_context.parse(parsed);return {rowVersion:(await updateContext(binding.ownerId,s.id,expectedVersion,key,v.key,v.value)).rowVersion};}
- case "record_evidence":return {rowVersion:(await recordResearch(binding.ownerId,s.id,expectedVersion,key,parsed)).rowVersion};
- case "submit_assessment":return persistAssessment(binding.ownerId,s.id,expectedVersion,parsed);
+ case "record_evidence":if(trusted&&!(s.configSnapshot as {boss?:{research?:{enabled?:boolean}}}).boss?.research?.enabled)throw Error("Research disabled");return {rowVersion:(await recordResearch(binding.ownerId,s.id,expectedVersion,key,parsed)).rowVersion};
+ case "submit_assessment":{const result=await persistAssessment(binding.ownerId,s.id,expectedVersion,parsed,trusted?invocationId:undefined);if(trusted){const [fresh]=await db.select().from(sessions).where(eq(sessions.id,s.id));if(result.phase==="initial"&&result.status==="complete"&&fresh.processingState==="initial_assessment")await enterImprovement(binding.ownerId,s.id,fresh.rowVersion,"assessment-transition:"+invocationId);else if(result.phase==="final"&&fresh.processingState==="final_assessment"){await finalizeReport(binding.ownerId,s.id);await enterVerdict(binding.ownerId,s.id,fresh.rowVersion,"assessment-transition:"+invocationId);}}return result;}
  case "propose_change":{const v=toolRegistry.propose_change.parse(parsed);const r=await proposeChange(binding.ownerId,s.id,expectedVersion,key,{fieldKey:v.fieldKey,beforeValue:v.before,afterValue:v.after,origin:"boss",kind:"revision",rubricItemIds:v.rubricItemIds});return {contributionId:r.contribution.id,rowVersion:r.session.rowVersion};}
  case "request_stage_transition":return {accepted:false,reason:"Server must freeze proposal and evidence before transition"};
  case "request_stage_extension":case "resolve_change":throw Error("Explicit user action required");

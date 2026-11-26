@@ -1,0 +1,4 @@
+import {expect,it} from "vitest";
+import {randomUUID} from "node:crypto";
+import {authenticToolHeader,providerToolCall} from "../../src/integrations/napster/tool-auth";
+it("rejects missing or forged provider credentials and requires server-owned session tag",()=>{const secret="a".repeat(64);expect(authenticToolHeader(secret,secret)).toBe(true);expect(authenticToolHeader("b".repeat(64),secret)).toBe(false);expect(authenticToolHeader(null,secret)).toBe(false);expect(authenticToolHeader("x","x")).toBe(false);expect(()=>providerToolCall.parse({item_id:"item",call_id:"call",name:"get_session_state",arguments:{},metadata:{tags:{}}})).toThrow();expect(providerToolCall.parse({item_id:"item",call_id:"call",name:"get_session_state",arguments:{},metadata:{tags:{baldbossSession:randomUUID()}}}).name).toBe("get_session_state");});
