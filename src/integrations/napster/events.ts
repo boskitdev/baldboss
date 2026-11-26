@@ -1,0 +1,29 @@
+import { z } from "zod";
+const eventSchema=z.object({event:z.string().max(120),data:z.object({state:z.string().optional(),item_id:z.string().max(200).optional(),talk_id:z.string().max(200).optional(),message:z.object({action:z.string().optional(),role:z.string().optional(),content:z.string().max(16000).optional()}).optional()}).optional()});
+export type VoiceEvent =
+ | {type:"connection";state:"ready"|"failed"}
+ | {type:"speech";speaker:"user"|"boss";state:"started"|"ended"|"canceled";providerItemId?:string}
+ | {type:"transcript";speaker:"user"|"boss";state:"partial";text:string;providerItemId?:string};
+export function normalizeVoiceEvent(raw:unknown):VoiceEvent|null{
+ const p=eventSchema.safeParse(raw);if(!p.success)return null;
+ const {event,data}=p.data;
+ if(event==="avatar_state_changed"&&(data?.state==="ready"||data?.state==="failed"))return {type:"connection",state:data.state};
+ if(event==="speech_started")return {type:"speech",speaker:"user",state:"started",providerItemId:data?.item_id};
+ if(event==="talk_state_changed"&&(data?.state==="started"||data?.state==="ended"||data?.state==="canceled"))return {type:"speech",speaker:"boss",state:data.state,providerItemId:data.talk_id};
+ const m=data?.message;
+ // Only the documented delta form is accepted. Finalization is not inferred from text or quiet time.
+ if(event==="message_received"&&m?.action==="delta"&&(m.role==="assistant"||m.role==="user")&&typeof m.content==="string")return {type:"transcript",speaker:m.role==="assistant"?"boss":"user",state:"partial",text:m.content,providerItemId:data?.item_id};
+ return null;
+}
+export function createScopedEventSink(connectionId:string,emit:(event:VoiceEvent)=>void){
+ let active=true;
+ return {accept(sourceId:string,raw:unknown){if(!active||sourceId!==connectionId)return;const e=normalizeVoiceEvent(raw);if(e)emit(e);},close(){active=false;}};
+}
+export function normalizeFinalHistory(items:{role:"agent"|"user";text:string;timestamp:number}[]){
+ return items.map((i,index)=>({speaker:i.role==="agent"?"boss" as const:"user" as const,state:"final" as const,text:i.text,providerTimestamp:i.timestamp,historyIndex:index}));
+}
+export type MicControl={readonly isMicMuted:boolean;muteMic():void;unmuteMic():void};
+export async function withTemporaryMicMute<T>(mic:MicControl,work:()=>Promise<T>,stillCurrent:()=>boolean=()=>true){
+ const original=mic.isMicMuted;mic.muteMic();
+ try{return await work();}finally{if(stillCurrent()){if(original)mic.muteMic();else mic.unmuteMic();}}
+}

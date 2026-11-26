@@ -1,0 +1,40 @@
+"use client";
+import type { NapsterCompanionApiInstance } from "@touchcastllc/napster-companion-api";
+import { createScopedEventSink,withTemporaryMicMute,type VoiceEvent } from "./events";
+export type BrowserSessionStatus="entry"|"loading"|"permissionPending"|"permissionDismissed"|"permissionBlocked"|"readyAudio"|"readyVideo"|"failed"|"disconnected";
+type Options={connectionId:string;mountContainer:HTMLElement;getToken:()=>Promise<string>;onEvent:(event:VoiceEvent)=>void;onStatus:(status:BrowserSessionStatus)=>void};
+// No admission route exists in Foundation/P0. The caller must supply a server-authorized, single-use token getter.
+export function createNapsterBrowserAdapter(options:Options){
+ let instance:NapsterCompanionApiInstance|null=null,active=true,started=false,ready=false,tokenUsed=false;
+ const sink=createScopedEventSink(options.connectionId,event=>{if(event.type==="connection"){if(event.state==="failed"){ready=false;options.onStatus("failed");}else ready=true;}options.onEvent(event);});
+ function status(value:BrowserSessionStatus){if(active){ready=value==="readyAudio"||value==="readyVideo";options.onStatus(value);}}
+ function current(){if(!active||!ready||!instance)throw Error("Provider session not ready");return instance;}
+ return {
+ async connect(){
+  if(started||!active)throw Error("Connection already attempted");started=true;
+  const {NapsterCompanionApiSdk}=await import("@touchcastllc/napster-companion-api");
+  if(!active)return;
+  try{
+   const result=await NapsterCompanionApiSdk.init(async()=>{
+    if(!active||tokenUsed)throw Error("No repeated provider connection admission");tokenUsed=true;
+    const token=await options.getToken();if(!active)throw Error("Connection canceled");if(typeof token!=="string"||!token)throw Error("Invalid connection token");return token;
+   },{
+    mountContainer:options.mountContainer,
+    onSessionStatusChange:status,
+    onAvatarReady:yes=>{if(yes)status("readyVideo");},
+    onData:raw=>sink.accept(options.connectionId,raw),
+    onError:()=>status("failed"),
+    onDestroy:()=>{ready=false;status("disconnected");},
+   });
+   if(!active){result.destroy();return;}instance=result;
+  }catch{if(active)status("failed");throw Error("Napster connection failed");}
+ },
+ mute(){current().muteMic();},unmute(){current().unmuteMic();},
+ interrupt(){current().stopAvatarTalking();},
+ async duringAssessment<T>(work:()=>Promise<T>){const mic=current();return withTemporaryMicMute(mic,work,()=>active&&instance===mic&&ready);},
+ async sendUserText(text:string){if(!text.trim()||text.length>16000)throw Error("Invalid message");const {DataChannelMessageType}=await import("@touchcastllc/napster-companion-api");current().sendCommand({type:DataChannelMessageType.SEND_MESSAGE,data:{text,role:"user",trigger_response:true}});},
+ // Application state only; provider context is not an authorization boundary.
+ async sendAppContext(text:string){if(!text.trim()||text.length>16000)throw Error("Invalid context");const {DataChannelMessageType}=await import("@touchcastllc/napster-companion-api");current().sendCommand({type:DataChannelMessageType.SEND_MESSAGE,data:{text,role:"system",trigger_response:false,delay:true}});},
+ destroy(){if(!active)return;active=false;ready=false;sink.close();const previous=instance;instance=null;previous?.destroy();options.onStatus("disconnected");}
+ };
+}
