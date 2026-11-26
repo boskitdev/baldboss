@@ -7,7 +7,7 @@ Get roasted before you get funded.
 Use Node.js 22+. Configure server-only environment variables according to `.env.example`. Never commit secrets or internal development documents.
 
 ```sh
-npm install
+npm ci
 npm run dev
 npm run lint
 npm run typecheck
