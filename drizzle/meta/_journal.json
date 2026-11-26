@@ -8,6 +8,13 @@
       "when": 1795678753699,
       "tag": "0000_black_meltdown",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1795702000000,
+      "tag": "0001_foundation_integrity",
+      "breakpoints": true
     }
   ]
 }

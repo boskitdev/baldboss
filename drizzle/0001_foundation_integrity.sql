@@ -1,0 +1,13 @@
+ALTER TABLE "criteria" ADD CONSTRAINT "criteria_current_version_fk" FOREIGN KEY ("id","current_version_id") REFERENCES "criterion_versions"("criterion_id","id");
+--> statement-breakpoint
+ALTER TABLE "rubrics" ADD CONSTRAINT "rubrics_current_version_fk" FOREIGN KEY ("id","current_version_id") REFERENCES "rubric_versions"("rubric_id","id");
+--> statement-breakpoint
+ALTER TABLE "usage_ledger" ADD COLUMN "budget_pool" text, ADD COLUMN "provider_reference" text, ADD COLUMN "metadata" jsonb NOT NULL DEFAULT '{}'::jsonb, ADD COLUMN "reason_code" text NOT NULL DEFAULT 'legacy';
+--> statement-breakpoint
+ALTER TABLE "usage_ledger" ADD CONSTRAINT "usage_pool_check" CHECK ((("usage_ledger"."budget_pool" IS NULL OR "usage_ledger"."budget_pool" IN ('public','reserve')) AND (("usage_ledger"."reserved_delta_microusd"=0 AND "usage_ledger"."charged_delta_microusd"=0) OR "usage_ledger"."budget_pool" IS NOT NULL)));
+--> statement-breakpoint
+ALTER TABLE "usage_ledger" ADD CONSTRAINT "usage_delta_shape" CHECK (CASE "usage_ledger"."entry_type" WHEN 'grant' THEN "usage_ledger"."granted_delta_seconds">0 AND "usage_ledger"."session_id" IS NULL AND "usage_ledger"."reserved_delta_seconds"=0 AND "usage_ledger"."charged_delta_seconds"=0 AND "usage_ledger"."reserved_delta_microusd"=0 AND "usage_ledger"."charged_delta_microusd"=0 WHEN 'reserve' THEN "usage_ledger"."session_id" IS NOT NULL AND "usage_ledger"."granted_delta_seconds"=0 AND "usage_ledger"."reserved_delta_seconds">=0 AND "usage_ledger"."reserved_delta_microusd">=0 AND "usage_ledger"."charged_delta_seconds"=0 AND "usage_ledger"."charged_delta_microusd"=0 AND ("usage_ledger"."reserved_delta_seconds">0 OR "usage_ledger"."reserved_delta_microusd">0) WHEN 'charge' THEN "usage_ledger"."session_id" IS NOT NULL AND "usage_ledger"."granted_delta_seconds"=0 AND "usage_ledger"."reserved_delta_seconds"<=0 AND "usage_ledger"."reserved_delta_microusd"<=0 AND "usage_ledger"."charged_delta_seconds">=0 AND "usage_ledger"."charged_delta_microusd">=0 AND ("usage_ledger"."charged_delta_seconds">0 OR "usage_ledger"."charged_delta_microusd">0) WHEN 'release' THEN "usage_ledger"."session_id" IS NOT NULL AND "usage_ledger"."granted_delta_seconds"=0 AND "usage_ledger"."reserved_delta_seconds"<=0 AND "usage_ledger"."reserved_delta_microusd"<=0 AND "usage_ledger"."charged_delta_seconds"=0 AND "usage_ledger"."charged_delta_microusd"=0 AND ("usage_ledger"."reserved_delta_seconds"<0 OR "usage_ledger"."reserved_delta_microusd"<0) ELSE true END);
+--> statement-breakpoint
+CREATE INDEX "usage_pool_created_idx" ON "usage_ledger" ("budget_pool","created_at");
+--> statement-breakpoint
+CREATE INDEX "usage_session_created_idx" ON "usage_ledger" ("session_id","created_at");
