@@ -16,7 +16,7 @@ async function reserve(ownerId:string,input:unknown,policy:ReservationPolicy,fix
  const [g]=await tx.select().from(appConfig).where(eq(appConfig.id,"global")).for("update");
  if(!g||(!fixture&&!controlled&&(!g.liveEnabled||!napsterCapabilities.publicLiveReady)))throw Error("Live admission disabled");
  const [u]=await tx.select().from(users).where(eq(users.id,ownerId)).for("update");if(!u||u.status!=="active")throw Error("Account unavailable");
- if(controlled&&(!controlledReady()||!authorizedTestIdentity(u.clerkUserId,process.env.BALDBOSS_TEST_CLERK_IDS)))throw Error("Controlled test admission unavailable");
+ if(controlled&&((g.usagePolicy as {controlledTestEnabled?:boolean}).controlledTestEnabled!==true||!controlledReady()||!authorizedTestIdentity(u.clerkUserId,process.env.BALDBOSS_TEST_CLERK_IDS)))throw Error("Controlled test admission unavailable");
  const [previous]=await tx.select().from(sessions).where(and(eq(sessions.userId,ownerId),eq(sessions.admissionKey,v.admissionKey))).for("update");
  if(previous){if(previous.bossId!==v.bossId||previous.initialBrief!==(v.brief??null))throw Error("Idempotency conflict");return previous;}
  const [active]=await tx.select({id:sessions.id}).from(sessions).where(and(eq(sessions.userId,ownerId),inArray(sessions.status,[...unfinishedStatuses]))).limit(1);if(active)throw Error("Unfinished session exists");

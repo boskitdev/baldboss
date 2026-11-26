@@ -32,13 +32,13 @@ async function settle(id:string,connectionId:string|null,actualSeconds:number,co
 }
 export async function issueControlledConnection(owner:string,id:string){
  if(!controlledReady())throw Error("Controlled live safety prerequisites unavailable");
- const claim=await withDatabase(db=>db.transaction(async tx=>{const {u,s}=await locked(tx,id,owner);if(u.status!=="active"||!authorizedTestIdentity(u.clerkUserId,process.env.BALDBOSS_TEST_CLERK_IDS)||s.status!=="pending"||s.expiresAt.getTime()-Date.now()<20000||state(s).success||s.providerConnectionId)throw Error("Connection already attempted or unavailable");
+ const claim=await withDatabase(db=>db.transaction(async tx=>{const {g,u,s}=await locked(tx,id,owner);if((g.usagePolicy as {controlledTestEnabled?:boolean}).controlledTestEnabled!==true||u.status!=="active"||!authorizedTestIdentity(u.clerkUserId,process.env.BALDBOSS_TEST_CLERK_IDS)||s.status!=="pending"||s.expiresAt.getTime()-Date.now()<20000||state(s).success||s.providerConnectionId)throw Error("Connection already attempted or unavailable");
  const job={sessionId:id,generation:randomUUID(),deadline:Math.floor(s.expiresAt.getTime()/1000)};
  await tx.update(sessions).set(livePatch(s,{generation:job.generation,deadline:job.deadline,phase:"scheduling"})).where(eq(sessions.id,id));return {s,job};}));
  let scheduleId:string;
  try{scheduleId=await scheduleDeadline(claim.job,{token:process.env.QSTASH_TOKEN!,url:process.env.BALDBOSS_DEADLINE_URL!});}
  catch{await endControlledSession(id,"schedule_failed",owner);throw Error("Independent deadline unavailable");}
- const proceed=await withDatabase(db=>db.transaction(async tx=>{const {s,u}=await locked(tx,id,owner),p=state(s);if(!p.success||p.data.generation!==claim.job.generation||p.data.phase!=="scheduling"||s.status!=="pending"||u.status!=="active"||!controlledReady()||s.expiresAt.getTime()-Date.now()<15000)return false;
+ const proceed=await withDatabase(db=>db.transaction(async tx=>{const {g,s,u}=await locked(tx,id,owner),p=state(s);if((g.usagePolicy as {controlledTestEnabled?:boolean}).controlledTestEnabled!==true||!p.success||p.data.generation!==claim.job.generation||p.data.phase!=="scheduling"||s.status!=="pending"||u.status!=="active"||!controlledReady()||s.expiresAt.getTime()-Date.now()<15000)return false;
  await tx.update(sessions).set(livePatch(s,{...p.data,phase:"creating",scheduleId})).where(eq(sessions.id,id));return true;}));
  if(!proceed){await endControlledSession(id,"admission_cancelled",owner);throw Error("Connection cancelled");}
  const snapshot=z.object({boss:z.object({persona:z.string(),avatarRef:z.string().nullable(),voiceId:z.string().nullable(),research:z.object({enabled:z.boolean()})}),rubric:runtimeRubricSchema,meetingPolicy:meetingPolicySchema}).parse(claim.s.configSnapshot);
@@ -47,8 +47,8 @@ export async function issueControlledConnection(owner:string,id:string){
  // The provider receives only meeting context, never private account identifiers. Memory key intentionally omitted.
  grant=await api.createConnection(agent.id,id,{rubric:snapshot.rubric,meetingPolicy:snapshot.meetingPolicy,proposalBrief:claim.s.initialBrief??"",instruction:"Use the supplied rubric; never invent scores or evidence. Await application-confirmed stage transitions."});
  }catch{await withDatabase(db=>db.transaction(async tx=>{const {s}=await locked(tx,id,owner),p=state(s);if(p.success&&p.data.generation===claim.job.generation&&!s.reconciledAt)await tx.update(sessions).set({...livePatch(s,{...p.data,phase:"unknown"}),status:"ending",terminationReason:"provider_creation_unresolved"}).where(eq(sessions.id,id));}));throw Error("Provider connection unresolved; no retry permitted");}
- const deliver=await withDatabase(db=>db.transaction(async tx=>{const {s,u}=await locked(tx,id,owner),p=state(s);if(!p.success||p.data.generation!==claim.job.generation||s.reconciledAt||s.providerConnectionId&&s.providerConnectionId!==grant.connection.id)throw Error("Provider binding conflict");
- const allowed=s.status==="pending"&&u.status==="active"&&s.expiresAt.getTime()>Date.now()+5000&&controlledReady();
+ const deliver=await withDatabase(db=>db.transaction(async tx=>{const {g,s,u}=await locked(tx,id,owner),p=state(s);if(!p.success||p.data.generation!==claim.job.generation||s.reconciledAt||s.providerConnectionId&&s.providerConnectionId!==grant.connection.id)throw Error("Provider binding conflict");
+ const allowed=(g.usagePolicy as {controlledTestEnabled?:boolean}).controlledTestEnabled===true&&s.status==="pending"&&u.status==="active"&&s.expiresAt.getTime()>Date.now()+5000&&controlledReady();
  await tx.update(sessions).set({...livePatch(s,{...p.data,phase:"bound"}),providerConnectionId:grant.connection.id,providerSessionId:grant.connection.id,status:allowed?"pending":"ending"}).where(eq(sessions.id,id));return allowed;}));
  if(!deliver){await endControlledSession(id,"connection_cancelled",owner);throw Error("Connection deadline elapsed");}return grant;
 }

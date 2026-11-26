@@ -1,0 +1,43 @@
+import "server-only";
+import {and,eq,inArray,sql} from "drizzle-orm";
+import {z} from "zod";
+import {withDatabase} from "@/integrations/database/transaction.server";
+import {appConfig,auditLogs,bosses,sessions,usageLedger,users} from "@/integrations/database/schema";
+import {meetingPolicySchema,resolveMeetingPolicy} from "@/config/policies";
+import {endControlledSession,stopAllControlled} from "@/modules/sessions/connection.server";
+import {providerHardBoundVerified} from "@/modules/sessions/controlled-policy";
+type Db=Parameters<Parameters<typeof withDatabase>[0]>[0];type Tx=Parameters<Parameters<Db["transaction"]>[0]>[0];
+async function admin(tx:Tx,actor:string){const [g]=await tx.select().from(appConfig).where(eq(appConfig.id,"global")).for("update");const [u]=await tx.select().from(users).where(eq(users.id,z.uuid().parse(actor))).for("update");if(!g||u?.status!=="active"||u.role!=="admin")throw Error("Administrator required");return g;}
+async function log(tx:Tx,actor:string,action:string,type:string,id:string,changes:Record<string,unknown>={},outcome="success"){await tx.insert(auditLogs).values({actorUserId:actor,actorType:"admin",action,resourceType:type,resourceId:id,redactedChanges:changes,outcome});}
+export async function grantQuota(actor:string,target:string,seconds:unknown,key:string,reason:unknown){
+ const amount=z.number().int().positive().max(86400).parse(seconds),why=z.string().trim().min(1).max(300).parse(reason),idempotencyKey="admin-grant:"+z.uuid().parse(key);z.uuid().parse(target);
+ return withDatabase(db=>db.transaction(async tx=>{await admin(tx,actor);const [u]=await tx.select().from(users).where(eq(users.id,target)).for("update");if(!u||u.status==="deleted")throw Error("Account unavailable");
+ const [prior]=await tx.select().from(usageLedger).where(eq(usageLedger.idempotencyKey,idempotencyKey));
+ if(prior){if(prior.userId!==target||prior.grantedDeltaSeconds!==amount||prior.reason!==why||(prior.metadata as {actor?:string}).actor!==actor)throw Error("Grant conflict");return;}
+ if(u.grantedSeconds+amount>2147483647)throw Error("Allowance overflow");
+ await tx.insert(usageLedger).values({userId:target,entryType:"grant",grantedDeltaSeconds:amount,idempotencyKey,reasonCode:"admin_grant",reason:why,metadata:{actor}});await tx.update(users).set({grantedSeconds:u.grantedSeconds+amount,updatedAt:new Date()}).where(eq(users.id,target));await log(tx,actor,"grant-quota","user",target,{seconds:amount});
+ }));
+}
+export async function setAccountStatus(actor:string,target:string,status:"active"|"blocked"){
+ z.uuid().parse(target);z.enum(["active","blocked"]).parse(status);
+ const affected=await withDatabase(db=>db.transaction(async tx=>{await admin(tx,actor);const [u]=await tx.select().from(users).where(eq(users.id,target)).for("update");if(!u||u.status==="deleted"||u.role==="admin"||actor===target)throw Error("Protected account");if(u.status!==status){await tx.update(users).set({status,updatedAt:new Date()}).where(eq(users.id,target));await log(tx,actor,status==="blocked"?"block":"unblock","user",target,{from:u.status,to:status});}
+ return status==="blocked"?tx.select({id:sessions.id}).from(sessions).where(and(eq(sessions.userId,target),eq(sessions.budgetPool,"reserve"),inArray(sessions.status,["pending","active","disconnected","ending"]))):[];}));
+ let unresolved=0;for(const r of affected){try{await endControlledSession(r.id,"account_blocked");}catch{unresolved++;}}return {unresolved};
+}
+export async function terminateAsAdmin(actor:string,id:string){await withDatabase(db=>db.transaction(async tx=>{await admin(tx,actor);const [s]=await tx.select({id:sessions.id,budgetPool:sessions.budgetPool}).from(sessions).where(eq(sessions.id,z.uuid().parse(id)));if(s?.budgetPool!=="reserve")throw Error("No supported live binding");await log(tx,actor,"termination-request","session",id);}));
+ let resolved=false;try{await endControlledSession(id,"administrator_requested");resolved=true;}catch{/* unresolved reservation retained */}
+ await withDatabase(db=>db.transaction(async tx=>{await admin(tx,actor);await log(tx,actor,"termination-result","session",id,{},resolved?"success":"unresolved");}));return {resolved};
+}
+export async function activateKillSwitch(actor:string){
+ await withDatabase(db=>db.transaction(async tx=>{const g=await admin(tx,actor);await tx.update(appConfig).set({liveEnabled:false,usagePolicy:{...g.usagePolicy as object,controlledTestEnabled:false},revision:g.revision+1,updatedAt:new Date()}).where(eq(appConfig.id,"global"));await log(tx,actor,"kill-switch","settings","global",{liveEnabled:false,controlledTestEnabled:false});}));
+ const result=await stopAllControlled();await withDatabase(db=>db.transaction(async tx=>{await admin(tx,actor);await log(tx,actor,"kill-switch-result","settings","global",result,result.resolved===result.total?"success":"unresolved");}));return result;
+}
+const usageInput=z.object({minimumStartSeconds:z.number().int().positive().max(600).nullable(),finalizationReserveSeconds:z.number().int().positive().max(600).nullable(),maxConcurrentSessionsGlobal:z.number().int().min(1).max(3)}).strict();
+export async function saveGlobalSettings(actor:string,input:unknown){const value=z.object({meeting:meetingPolicySchema,usage:usageInput}).strict().parse(input);
+ return withDatabase(db=>db.transaction(async tx=>{const g=await admin(tx,actor);if(g.liveEnabled||(g.usagePolicy as {controlledTestEnabled?:boolean}).controlledTestEnabled)throw Error("Disable admissions before editing policies");const all=await tx.select({override:bosses.meetingPolicyOverride}).from(bosses).where(inArray(bosses.status,["draft","published"]));for(const b of all)resolveMeetingPolicy(value.meeting,b.override);
+ await tx.update(appConfig).set({meetingPolicy:value.meeting,usagePolicy:{...g.usagePolicy as object,...value.usage},revision:g.revision+1,updatedAt:new Date()}).where(eq(appConfig.id,"global"));await log(tx,actor,"update-policies","settings","global",{revision:g.revision+1});}));
+}
+export async function enableControlledAdmission(actor:string){if(!providerHardBoundVerified())throw Error("Provider absolute lifetime not verified");return withDatabase(db=>db.transaction(async tx=>{const g=await admin(tx,actor);await tx.update(appConfig).set({usagePolicy:{...g.usagePolicy as object,controlledTestEnabled:true},revision:g.revision+1,updatedAt:new Date()}).where(eq(appConfig.id,"global"));await log(tx,actor,"enable-controlled-admission","settings","global");}));}
+export async function checkAccounting(actor:string){return withDatabase(db=>db.transaction(async tx=>{await admin(tx,actor);
+ const result=await tx.execute(sql`with totals as (select user_id,sum(granted_delta_seconds) granted,sum(reserved_delta_seconds) reserved,sum(charged_delta_seconds) charged from usage_ledger group by user_id), pools as (select budget_pool,sum(reserved_delta_microusd) reserved,sum(charged_delta_microusd) charged from usage_ledger group by budget_pool) select (select count(*)::int from users u left join totals t on t.user_id=u.id where u.granted_seconds<>coalesce(t.granted,0) or u.reserved_seconds<>coalesce(t.reserved,0) or u.charged_seconds<>coalesce(t.charged,0)) as user_mismatches,(select count(*)::int from app_config g where g.public_reserved_microusd<>coalesce((select reserved from pools where budget_pool='public'),0) or g.public_charged_microusd<>coalesce((select charged from pools where budget_pool='public'),0) or g.reserve_reserved_microusd<>coalesce((select reserved from pools where budget_pool='reserve'),0) or g.reserve_charged_microusd<>coalesce((select charged from pools where budget_pool='reserve'),0)) as pool_mismatches`);
+ return result.rows[0];}));}
