@@ -1,0 +1,8 @@
+"use client";
+import Link from "next/link";
+import { Gavel } from "lucide-react";
+import { useAuth, UserButton } from "@clerk/nextjs";
+export function SiteHeader(){
+ const {isLoaded,isSignedIn}=useAuth();
+ return <header className="border-b border-zinc-800"><div className="mx-auto flex min-h-16 max-w-5xl items-center justify-between gap-4 px-6"><Link href="/" className="flex items-center gap-2 text-xl font-black tracking-tight"><Gavel className="text-yellow-400" aria-hidden="true"/><span>BALD<span className="text-yellow-400">BOSS.</span></span></Link><nav aria-label="Main navigation" className="flex items-center gap-4 text-sm font-semibold">{isLoaded && (isSignedIn?<><Link href="/dashboard" className="text-yellow-400">My Office</Link><UserButton/></>:<Link href="/sign-in" className="text-yellow-400">Sign in</Link>)}</nav></div></header>;
+}
