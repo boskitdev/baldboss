@@ -1,12 +1,13 @@
 "use client";
 import type { NapsterCompanionApiInstance } from "@touchcastllc/napster-companion-api";
+import { connectionSchema } from "./contracts";
 import { createScopedEventSink,withTemporaryMicMute,type VoiceEvent } from "./events";
 export type BrowserSessionStatus="entry"|"loading"|"permissionPending"|"permissionDismissed"|"permissionBlocked"|"readyAudio"|"readyVideo"|"failed"|"disconnected";
-type Options={connectionId:string;mountContainer:HTMLElement;getToken:()=>Promise<string>;onEvent:(event:VoiceEvent)=>void;onStatus:(status:BrowserSessionStatus)=>void};
+type Options={generationId:string;mountContainer:HTMLElement;getToken:()=>Promise<{token:string;connection:{id:string}}>;onConnectionId:(id:string)=>void;onEvent:(event:VoiceEvent)=>void;onStatus:(status:BrowserSessionStatus)=>void};
 // No admission route exists in Foundation/P0. The caller must supply a server-authorized, single-use token getter.
 export function createNapsterBrowserAdapter(options:Options){
  let instance:NapsterCompanionApiInstance|null=null,active=true,started=false,ready=false,tokenUsed=false;
- const sink=createScopedEventSink(options.connectionId,event=>{if(event.type==="connection"){if(event.state==="failed"){ready=false;options.onStatus("failed");}else ready=true;}options.onEvent(event);});
+ const sink=createScopedEventSink(options.generationId,event=>{if(event.type==="connection"){if(event.state==="failed"){ready=false;options.onStatus("failed");}}options.onEvent(event);});
  function status(value:BrowserSessionStatus){if(active){ready=value==="readyAudio"||value==="readyVideo";options.onStatus(value);}}
  function current(){if(!active||!ready||!instance)throw Error("Provider session not ready");return instance;}
  return {
@@ -17,13 +18,13 @@ export function createNapsterBrowserAdapter(options:Options){
   try{
    const result=await NapsterCompanionApiSdk.init(async()=>{
     if(!active||tokenUsed)throw Error("No repeated provider connection admission");tokenUsed=true;
-    const token=await options.getToken();if(!active)throw Error("Connection canceled");if(typeof token!=="string"||!token)throw Error("Invalid connection token");return token;
+    const grant=connectionSchema.parse(await options.getToken());if(!active)throw Error("Connection canceled");options.onConnectionId(grant.connection.id);return grant.token;
    },{
     layout:{type:"inline",mountContainer:options.mountContainer},
     style:{view:"rectangle"},
     onSessionStatusChange:status,
     onAvatarReady:yes=>{if(!yes)ready=false;},
-    onData:raw=>sink.accept(options.connectionId,raw),
+    onData:raw=>sink.accept(options.generationId,raw),
     onError:()=>status("failed"),
     onDestroy:()=>{ready=false;status("disconnected");},
    });
