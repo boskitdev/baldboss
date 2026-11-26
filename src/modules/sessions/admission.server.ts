@@ -1,0 +1,58 @@
+import "server-only";
+import {and,eq,inArray,sql,count} from "drizzle-orm";
+import {z} from "zod";
+import {withDatabase} from "@/integrations/database/transaction.server";
+import {appConfig,users,bosses,rubrics,rubricVersions,rubricItems,criterionVersions,sessions,usageLedger} from "@/integrations/database/schema";
+import {runtimeRubricSchema} from "@/modules/evaluation/engine";
+import {calculateReservation,reservationPolicy,settlementDeltas,unfinishedStatuses,type ReservationPolicy} from "./admission";
+import {napsterCapabilities} from "@/integrations/napster/capabilities";
+const inputSchema=z.object({bossId:z.uuid(),admissionKey:z.string().min(16).max(128),brief:z.string().max(16000).optional()}).strict();
+function isolated(){return process.env.VERCEL_ENV==="preview"&&process.env.BALDBOSS_PREVIEW_ISOLATED==="1"&&process.env.BALDBOSS_RUN_DB_TESTS==="1";}
+async function reserve(ownerId:string,input:unknown,policy:ReservationPolicy,fixture:boolean){
+ const v=inputSchema.parse(input);z.uuid().parse(ownerId);reservationPolicy.parse(policy);
+ return withDatabase(db=>db.transaction(async tx=>{
+ const [g]=await tx.select().from(appConfig).where(eq(appConfig.id,"global")).for("update");
+ if(!g||(!fixture&&(!g.liveEnabled||!napsterCapabilities.publicLiveReady)))throw Error("Live admission disabled");
+ const [u]=await tx.select().from(users).where(eq(users.id,ownerId)).for("update");if(!u||u.status!=="active")throw Error("Account unavailable");
+ const [previous]=await tx.select().from(sessions).where(and(eq(sessions.userId,ownerId),eq(sessions.admissionKey,v.admissionKey))).for("update");
+ if(previous){if(previous.bossId!==v.bossId||previous.initialBrief!==(v.brief??null))throw Error("Idempotency conflict");return previous;}
+ const [active]=await tx.select({id:sessions.id}).from(sessions).where(and(eq(sessions.userId,ownerId),inArray(sessions.status,[...unfinishedStatuses]))).limit(1);if(active)throw Error("Unfinished session exists");
+ const [b]=await tx.select().from(bosses).where(and(eq(bosses.id,v.bossId),eq(bosses.status,"published"))).for("share");if(!b||!b.rubricVersionId)throw Error("Published Boss required");
+ if(!fixture)throw Error("Provider deadline and rate-limit readiness unresolved");
+ const [r]=await tx.select().from(rubricVersions).innerJoin(rubrics,eq(rubrics.id,rubricVersions.rubricId)).where(and(eq(rubricVersions.id,b.rubricVersionId),eq(rubricVersions.status,"published"),eq(rubrics.status,"published")));
+ if(!r)throw Error("Published rubric required");
+ const rv=r.rubric_versions;
+ const items=await tx.select({id:rubricItems.id,criterionId:rubricItems.criterionId,criterionVersionId:rubricItems.criterionVersionId,weightBps:rubricItems.weightBps,name:criterionVersions.name,evaluationInstructions:criterionVersions.evaluationInstructions,researchInstructions:criterionVersions.researchInstructions,requiredContext:criterionVersions.requiredContext,scoringBands:criterionVersions.scoringBands,evidencePolicy:criterionVersions.evidencePolicy}).from(rubricItems).innerJoin(criterionVersions,and(eq(criterionVersions.id,rubricItems.criterionVersionId),eq(criterionVersions.criterionId,rubricItems.criterionId))).where(and(eq(rubricItems.rubricVersionId,rv.id),eq(criterionVersions.status,"published"))).orderBy(rubricItems.sortOrder);
+ const rubric=runtimeRubricSchema.parse({id:rv.id,name:rv.name,evaluationInstructions:rv.evaluationInstructions,items,verdictRules:rv.verdictRules,improvementStrategy:rv.improvementStrategy,reportConfig:rv.reportConfig});
+ const [n]=await tx.select({value:count()}).from(sessions).where(inArray(sessions.status,[...unfinishedStatuses]));
+ const {seconds,cost}=calculateReservation({available:u.grantedSeconds-u.chargedSeconds-u.reservedSeconds,budget:g.publicBudgetMicrousd-g.publicChargedMicrousd-g.publicReservedMicrousd,unfinished:n.value,policy});
+ const now=new Date(),expiresAt=new Date(now.getTime()+seconds*1000);
+ const snapshot={boss:{id:b.id,name:b.displayName,configRevision:b.configRevision,agentId:b.napsterAgentId,persona:b.personaInstructions,research:b.researchConfig},rubric,meetingPolicy:{...g.meetingPolicy as object,...b.meetingPolicyOverride as object},usagePolicy:g.usagePolicy,reservationPolicy:policy,providerMode:fixture?"isolated-test":"napster"};
+ const [s]=await tx.insert(sessions).values({userId:ownerId,bossId:b.id,rubricVersionId:rv.id,admissionKey:v.admissionKey,initialBrief:v.brief??null,configSnapshot:snapshot,reservedSeconds:seconds,reservedCostMicrousd:cost,budgetPool:"public",expiresAt}).returning();
+ await tx.insert(usageLedger).values({userId:ownerId,sessionId:s.id,entryType:"reserve",reservedDeltaSeconds:seconds,reservedDeltaMicrousd:cost,budgetPool:"public",idempotencyKey:"reserve:"+s.id,reasonCode:"admission",reason:"Session reservation"});
+ await tx.update(users).set({reservedSeconds:sql`${users.reservedSeconds}+${seconds}`,updatedAt:now}).where(eq(users.id,ownerId));
+ await tx.update(appConfig).set({publicReservedMicrousd:sql`${appConfig.publicReservedMicrousd}+${cost}`,updatedAt:now}).where(eq(appConfig.id,"global"));return s;
+ }));
+}
+// Public admission cannot be enabled by changing an environment variable or DB flag alone.
+export async function admitSession(ownerId:string,input:unknown){z.uuid().parse(ownerId);inputSchema.parse(input);throw Error("Live admission disabled: provider safety gate");}
+// No route imports this test entry point; production always rejects it.
+export async function reserveIsolatedFixture(ownerId:string,input:unknown,policy:ReservationPolicy){if(!isolated())throw Error("Isolated test required");return reserve(ownerId,input,policy,true);}
+export async function settleIsolatedFixture(ownerId:string,sessionId:string,actual:{seconds:number;cost:bigint;closureConfirmed:boolean}){
+ if(!isolated())throw Error("Isolated test required");if(!actual.closureConfirmed)throw Error("Closure unresolved; retain reservation");
+ return withDatabase(db=>db.transaction(async tx=>{
+ const [g]=await tx.select().from(appConfig).where(eq(appConfig.id,"global")).for("update");
+ const [u]=await tx.select().from(users).where(eq(users.id,ownerId)).for("update");
+ const [s]=await tx.select().from(sessions).where(and(eq(sessions.id,sessionId),eq(sessions.userId,ownerId))).for("update");
+ if(!g||!u||!s||(s.configSnapshot as {providerMode?:string}).providerMode!=="isolated-test")throw Error("Fixture unavailable");
+ if(s.reconciledAt){if(s.consumedSeconds!==actual.seconds||s.chargedCostMicrousd!==actual.cost)throw Error("Settlement conflict");return s;}
+ if(s.status!=="ending")throw Error("Session must be ending");
+ const d=settlementDeltas(s.reservedSeconds,s.reservedCostMicrousd,actual.seconds,actual.cost);if(u.reservedSeconds<d.releaseSeconds||g.publicReservedMicrousd<d.releaseCost)throw Error("Reservation inconsistency");
+ const now=new Date();
+ if(d.chargeSeconds||d.chargeCost)await tx.insert(usageLedger).values({userId:ownerId,sessionId:s.id,entryType:"charge",chargedDeltaSeconds:d.chargeSeconds,chargedDeltaMicrousd:d.chargeCost,budgetPool:"public",idempotencyKey:"charge:"+s.id,reasonCode:"fixture_settlement",reason:"Isolated test usage"});
+ if(d.releaseSeconds||d.releaseCost)await tx.insert(usageLedger).values({userId:ownerId,sessionId:s.id,entryType:"release",reservedDeltaSeconds:-d.releaseSeconds,reservedDeltaMicrousd:-d.releaseCost,budgetPool:"public",idempotencyKey:"release:"+s.id,reasonCode:"fixture_settlement",reason:"Release settled reservation"});
+ await tx.update(users).set({reservedSeconds:u.reservedSeconds-d.releaseSeconds,chargedSeconds:u.chargedSeconds+d.chargeSeconds,updatedAt:now}).where(eq(users.id,u.id));
+ await tx.update(appConfig).set({publicReservedMicrousd:g.publicReservedMicrousd-d.releaseCost,publicChargedMicrousd:g.publicChargedMicrousd+d.chargeCost,updatedAt:now}).where(eq(appConfig.id,"global"));
+ const [done]=await tx.update(sessions).set({status:"completed",reservedSeconds:0,reservedCostMicrousd:0n,consumedSeconds:d.chargeSeconds,chargedCostMicrousd:d.chargeCost,providerClosedAt:now,reconciledAt:now,endedAt:now,rowVersion:s.rowVersion+1}).where(eq(sessions.id,s.id)).returning();return done;
+ }));
+}

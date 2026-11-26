@@ -10,14 +10,14 @@ export async function persistAssessment(ownerId:string,sessionId:string,expected
  if(!s||s.status!=="active"||s.rowVersion!==expectedVersion||s.expiresAt<=new Date()||!s.processingDeadlineAt||s.processingDeadlineAt<=new Date())throw Error("Session unavailable or stale");
  const phase=s.processingState==="initial_assessment"?"initial":s.processingState==="final_assessment"?"final":null;
  if(!phase||s.currentStage!==(phase==="initial"?"pitch":"improvement"))throw Error("Assessment not permitted");
- const snapshot=z.object({rubric:runtimeRubricSchema,assessmentEvidenceIds:z.array(z.uuid())}).parse(s.configSnapshot);
+ const snapshot=z.object({rubric:runtimeRubricSchema}).parse(s.configSnapshot);
  if(snapshot.rubric.id!==s.rubricVersionId)throw Error("Rubric mismatch");
  const [revision]=await tx.select().from(proposalRevisions).where(and(eq(proposalRevisions.sessionId,s.id),eq(proposalRevisions.revisionNo,phase==="initial"?0:1)));
  if(!revision)throw Error("Frozen proposal missing");proposalSchema.parse(revision.content);
  const [existing]=await tx.select().from(assessments).where(and(eq(assessments.sessionId,s.id),eq(assessments.phase,phase)));
  if(existing)throw Error("Assessment already exists");
  const evidence=await tx.select({id:researchFindings.id}).from(researchFindings).where(eq(researchFindings.sessionId,s.id));
- const allowed=new Set(evidence.filter(e=>snapshot.assessmentEvidenceIds.includes(e.id)).map(e=>e.id));
+ const allowed=new Set(evidence.filter(e=>z.object({assessmentEvidenceIds:z.array(z.uuid())}).parse(s.contextState).assessmentEvidenceIds.includes(e.id)).map(e=>e.id));
  const result=evaluate(input,snapshot.rubric,allowed);if(result.phase!==phase)throw Error("Assessment phase mismatch");
  const now=new Date();const [a]=await tx.insert(assessments).values({sessionId:s.id,rubricVersionId:s.rubricVersionId,proposalRevisionId:revision.id,phase,status:result.status,score:result.score?.toFixed(2),coverageBps:result.coverageBps,verdictCode:result.verdict,attemptCount:1,finalizedAt:now}).returning();
  await tx.insert(assessmentItems).values(result.items.map(i=>({assessmentId:a.id,rubricVersionId:s.rubricVersionId,rubricItemId:i.rubricItemId,status:i.status,score:i.score?.toFixed(2),rationale:i.rationale,evidenceRefs:i.evidenceIds})));
