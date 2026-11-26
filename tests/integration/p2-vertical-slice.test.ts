@@ -38,11 +38,14 @@ it.skipIf(!isolated)("isolated real Neon studio -> reservation -> pitch -> asses
  await expect(freezePitch(other.id,s.id,s.rowVersion,"cross-owner",{summary:"forged",fields:{}})).rejects.toThrow();
  await expect(appendFinalTranscript(owner.id,s.id,s.rowVersion,"forged","foreign",{speaker:"boss",stage:"pitch",content:"forged",providerEventId:"forged",interrupted:false,lateArrival:false})).rejects.toThrow("Untrusted provider binding");
  s=await extendPitch(owner.id,s.id,s.rowVersion,"extension");
- await expect(extendPitch(owner.id,s.id,s.rowVersion,"extension-2")).rejects.toThrow("Insufficient finalization reserve");
+ s=await extendPitch(owner.id,s.id,s.rowVersion,"extension-2");
+ await expect(extendPitch(owner.id,s.id,s.rowVersion,"extension-3")).rejects.toThrow("Insufficient finalization reserve");
  await expect(executeBoundTool({ownerId:owner.id,sessionId:s.id,connectionId:"forged"},"get_session_state",{},s.rowVersion,"x")).rejects.toThrow("Untrusted or stale provider binding");
  const binding={ownerId:owner.id,sessionId:s.id,connectionId:"fixture-connection-"+tag};await db.update(sessions).set({providerConnectionId:binding.connectionId}).where(eq(sessions.id,s.id));
  expect(await executeBoundTool(binding,"get_session_state",{},s.rowVersion,"state")).toMatchObject({stage:"pitch"});
  await expect(executeBoundTool(binding,"resolve_change",{contributionId:randomUUID(),decision:"accepted"},s.rowVersion,"denied")).rejects.toThrow("Explicit user action required");
+ s=await appendFinalTranscript(owner.id,s.id,s.rowVersion,"transcript",binding.connectionId,{speaker:"user",stage:"pitch",content:"Synthetic transcript",providerEventId:"fixture-event-"+tag,interrupted:false,lateArrival:false});
+ await expect(appendFinalTranscript(owner.id,s.id,s.rowVersion,"transcript-retry",binding.connectionId,{speaker:"user",stage:"pitch",content:"Synthetic transcript",providerEventId:"fixture-event-"+tag,interrupted:false,lateArrival:false})).rejects.toThrow("Duplicate event");
  const rubricBefore=runtimeRubricSchema.parse((s.configSnapshot as {rubric:unknown}).rubric);
  const ctx=await executeBoundTool(binding,"update_context",{key:rubricBefore.items[0].id+":a",value:"Fixture context"},s.rowVersion,"context");expect(ctx).toMatchObject({rowVersion:s.rowVersion+1});
  s=await recordResearch(owner.id,s.id,s.rowVersion+1,"research",{claim:"Synthetic claim",summary:"No real citation"});
