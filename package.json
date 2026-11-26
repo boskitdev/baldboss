@@ -12,7 +12,10 @@
     "db:migrate": "drizzle-kit migrate",
     "build:migrate": "npm run db:check && npm run db:migrate && npm run db:verify && npm run build",
     "db:check": "drizzle-kit check",
-    "db:verify": "node scripts/verify-db.mjs"
+    "db:verify": "node scripts/verify-db.mjs",
+    "db:verify:source": "node scripts/verify-schema-source.mjs",
+    "db:verify:orm": "vitest run tests/integration/database-relations.test.ts",
+    "build:verify": "npm run db:verify:source && npm run db:verify:orm && npm run typecheck && npm test && npm run db:verify && npm run build"
   },
   "engines": {
     "node": ">=22"
