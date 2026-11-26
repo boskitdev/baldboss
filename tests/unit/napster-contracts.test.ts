@@ -43,3 +43,28 @@ describe("application-only provider contracts",()=>{
  await expect(client.getSession("abc")).rejects.toMatchObject({kind:"invalid_response"});await expect(client.getSession("../agents")).rejects.toThrow();expect(transport).toHaveBeenCalledTimes(1);
  });
 });
+
+describe("termination fail-closed behavior",()=>{
+ it("attempts stop for a trusted binding after a temporary read outage",async()=>{
+ const t=vi.fn().mockResolvedValueOnce(new Response(null,{status:503})).mockResolvedValueOnce(new Response(null,{status:204})).mockResolvedValueOnce(Response.json({id:"abc",status:"closed",cost:0,closedAt:123}));
+ expect((await createNapsterReadClient("key",t).terminateAndInspect("abc")).status).toBe("closed");
+ expect(t.mock.calls.map(c=>c[1].method)).toEqual(["GET","DELETE","GET"]);
+ });
+ it("never stops a mismatched session or bypasses auth/rate limits",async()=>{
+ for(const r of [Response.json({id:"foreign",status:"started"}),new Response(null,{status:401}),new Response(null,{status:403}),new Response(null,{status:429})]){
+ const t=vi.fn().mockResolvedValue(r);await expect(createNapsterReadClient("key",t).terminateAndInspect("abc")).rejects.toThrow();expect(t).toHaveBeenCalledTimes(1);
+ }
+ });
+ it("checks state after an ambiguous delete but retains unsettled billing",async()=>{
+ const t=vi.fn().mockResolvedValueOnce(Response.json({id:"abc",status:"started"})).mockRejectedValueOnce(new Error("transport secret")).mockResolvedValueOnce(Response.json({id:"abc",status:"closed",cost:null,closedAt:123}));
+ await expect(createNapsterReadClient("key",t).terminateAndInspect("abc")).rejects.toMatchObject({kind:"unsettled"});
+ expect(t).toHaveBeenCalledTimes(3);
+ });
+ it("rejects placeholder close timestamp and does not assume failed means settled",async()=>{
+ const bad=vi.fn().mockResolvedValue(Response.json({id:"abc",status:"closed",cost:0,closedAt:0}));
+ await expect(createNapsterReadClient("key",bad).terminateAndInspect("abc")).rejects.toMatchObject({kind:"invalid_response"});
+ const failed=vi.fn().mockResolvedValue(Response.json({id:"abc",status:"failed",cost:0}));
+ await expect(createNapsterReadClient("key",failed).terminateAndInspect("abc")).rejects.toMatchObject({kind:"unsettled"});
+ expect(failed.mock.calls.map(c=>c[1].method)).toEqual(["GET","GET"]);
+ });
+});

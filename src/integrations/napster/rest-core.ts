@@ -21,8 +21,13 @@ export function createNapsterReadClient(key:string,transport:typeof fetch=fetch)
   getAgent:async(id:string)=>{const expected=providerId.parse(id);const a=parse(agentSchema,await request("/public/agents/"+encodeURIComponent(expected)));if(a.id!==expected)throw new NapsterError("invalid_response");return a;},
   getSession,
   // Only call with a trusted server-owned connection binding. A DELETE response is never closure evidence.
-  terminateAndInspect:async(id:string)=>{const expected=providerId.parse(id);const initial=await getSession(expected);if(isSettled(initial))return initial;
-    if(initial.status!=="closed"){try{await request("/public/connections/"+encodeURIComponent(expected),"DELETE");}catch(e){if(!(e instanceof NapsterError)||e.status===429)throw e;/* ambiguous result: inspect state rather than retry */}}
+  terminateAndInspect:async(id:string)=>{const expected=providerId.parse(id);let initial:Awaited<ReturnType<typeof getSession>>|undefined;
+    try{initial=await getSession(expected);}catch(e){
+      // A temporary status read outage must not prevent a stop attempt for an already trusted binding.
+      if(!(e instanceof NapsterError)||!(e.kind==="timeout"||e.kind==="transport"||e.kind==="http"&&(e.status===404||(e.status??0)>=500)))throw e;
+    }
+    if(initial&&isSettled(initial))return initial;
+    if(initial?.status!=="closed"&&initial?.status!=="failed"){try{await request("/public/connections/"+encodeURIComponent(expected),"DELETE");}catch(e){if(!(e instanceof NapsterError)||e.status===429)throw e;/* ambiguous result: inspect state rather than retry */}}
     const observed=await getSession(expected);if(!isSettled(observed))throw new NapsterError("unsettled");return observed;}
  };
 }
