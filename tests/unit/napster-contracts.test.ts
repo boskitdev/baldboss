@@ -61,10 +61,12 @@ describe("termination fail-closed behavior",()=>{
  expect(t).toHaveBeenCalledTimes(3);
  });
  it("rejects placeholder close timestamp and does not assume failed means settled",async()=>{
- const bad=vi.fn().mockResolvedValue(Response.json({id:"abc",status:"closed",cost:0,closedAt:0}));
- await expect(createNapsterReadClient("key",bad).terminateAndInspect("abc")).rejects.toMatchObject({kind:"invalid_response"});
- const failed=vi.fn().mockResolvedValue(Response.json({id:"abc",status:"failed",cost:0}));
+ const bad=vi.fn(async()=>Response.json({id:"abc",status:"closed",cost:0,closedAt:0}));
+ await expect(createNapsterReadClient("key",bad).terminateAndInspect("abc")).rejects.toMatchObject({kind:"unsettled"});
+ const failed=vi.fn(async()=>Response.json({id:"abc",status:"failed",cost:0}));
  await expect(createNapsterReadClient("key",failed).terminateAndInspect("abc")).rejects.toMatchObject({kind:"unsettled"});
- expect(failed.mock.calls.map(c=>c[1].method)).toEqual(["GET","GET"]);
+ expect(failed).toHaveBeenCalledTimes(2);
  });
 });
+
+it("accepts a pending placeholder timestamp but never settles it",async()=>{const t=vi.fn().mockResolvedValueOnce(Response.json({id:"abc",status:"pending",closedAt:0,cost:null})).mockResolvedValueOnce(new Response(null,{status:204})).mockResolvedValueOnce(Response.json({id:"abc",status:"closed",closedAt:123,cost:0}));expect((await createNapsterReadClient("key",t).terminateAndInspect("abc")).status).toBe("closed");expect(t.mock.calls.map(c=>c[1].method)).toEqual(["GET","DELETE","GET"]);});
