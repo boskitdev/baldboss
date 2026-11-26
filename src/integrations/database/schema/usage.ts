@@ -1,7 +1,7 @@
 import { sql } from "drizzle-orm";
 import { pgTable, pgEnum, uuid, text, integer, bigint, timestamp, check, index, foreignKey } from "drizzle-orm/pg-core";
 import { users } from "./users";
-import { sessions } from "./domain";
+import { sessions } from "./sessions";
 export const ledgerType=pgEnum("ledger_type",["grant","reserve","charge","release","adjustment"]);
 export const usageLedger=pgTable("usage_ledger",{
  id:uuid("id").primaryKey().defaultRandom(),

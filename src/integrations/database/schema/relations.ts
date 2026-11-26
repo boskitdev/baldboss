@@ -1,0 +1,14 @@
+import { relations } from "drizzle-orm";
+import { users } from "./users";
+import { usageLedger } from "./usage";
+import { criteria, criterionVersions } from "./criteria";
+import { rubrics, rubricVersions, rubricItems } from "./rubrics";
+import { bosses } from "./bosses";
+import { sessions, sessionMessages, sessionEvents, proposalRevisions } from "./sessions";
+import { assessments, assessmentItems, contributions } from "./evaluation";
+import { researchFindings } from "./research";
+import { evaluationReports, reportShares } from "./reports";
+import { auditLogs } from "./audit";
+export const sessionRelations=relations(sessions,({one,many})=>({user:one(users,{fields:[sessions.userId],references:[users.id]}),boss:one(bosses,{fields:[sessions.bossId],references:[bosses.id]}),rubric:one(rubricVersions,{fields:[sessions.rubricVersionId],references:[rubricVersions.id]}),messages:many(sessionMessages),events:many(sessionEvents)}));
+export const messageRelations=relations(sessionMessages,({one})=>({session:one(sessions,{fields:[sessionMessages.sessionId],references:[sessions.id]})}));
+export const eventRelations=relations(sessionEvents,({one})=>({session:one(sessions,{fields:[sessionEvents.sessionId],references:[sessions.id]})}));
