@@ -3,6 +3,7 @@ import {and,eq,inArray,sql,count} from "drizzle-orm";
 import {z} from "zod";
 import {withDatabase} from "@/integrations/database/transaction.server";
 import {appConfig,users,bosses,rubrics,rubricVersions,rubricItems,criterionVersions,sessions,usageLedger} from "@/integrations/database/schema";
+import {buildBossSnapshot} from "@/modules/bosses/configuration";
 import {runtimeRubricSchema} from "@/modules/evaluation/engine";
 import {calculateReservation,reservationPolicy,settlementDeltas,unfinishedStatuses,type ReservationPolicy} from "./admission";
 import {napsterCapabilities} from "@/integrations/napster/capabilities";
@@ -27,7 +28,7 @@ async function reserve(ownerId:string,input:unknown,policy:ReservationPolicy,fix
  const [n]=await tx.select({value:count()}).from(sessions).where(inArray(sessions.status,[...unfinishedStatuses]));
  const {seconds,cost}=calculateReservation({available:u.grantedSeconds-u.chargedSeconds-u.reservedSeconds,budget:g.publicBudgetMicrousd-g.publicChargedMicrousd-g.publicReservedMicrousd,unfinished:n.value,policy});
  const now=new Date(),expiresAt=new Date(now.getTime()+seconds*1000);
- const snapshot={boss:{id:b.id,name:b.displayName,configRevision:b.configRevision,agentId:b.napsterAgentId,persona:b.personaInstructions,research:b.researchConfig},rubric,meetingPolicy:{...g.meetingPolicy as object,...b.meetingPolicyOverride as object},usagePolicy:g.usagePolicy,reservationPolicy:policy,providerMode:fixture?"isolated-test":"napster"};
+ const snapshot={...buildBossSnapshot(b,rubric,g.meetingPolicy),usagePolicy:g.usagePolicy,reservationPolicy:policy,providerMode:fixture?"isolated-test":"napster"};
  const [s]=await tx.insert(sessions).values({userId:ownerId,bossId:b.id,rubricVersionId:rv.id,admissionKey:v.admissionKey,initialBrief:v.brief??null,configSnapshot:snapshot,reservedSeconds:seconds,reservedCostMicrousd:cost,budgetPool:"public",expiresAt}).returning();
  await tx.insert(usageLedger).values({userId:ownerId,sessionId:s.id,entryType:"reserve",reservedDeltaSeconds:seconds,reservedDeltaMicrousd:cost,budgetPool:"public",idempotencyKey:"reserve:"+s.id,reasonCode:"admission",reason:"Session reservation"});
  await tx.update(users).set({reservedSeconds:sql`${users.reservedSeconds}+${seconds}`,updatedAt:now}).where(eq(users.id,ownerId));

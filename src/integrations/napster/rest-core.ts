@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { agentListSchema,agentSchema,sessionSchema,providerId,isSettled } from "./contracts";
+import { agentListSchema,agentDetailSchema,sessionSchema,providerId,isSettled } from "./contracts";
 const origin="https://napster-api.napster.com";
 export class NapsterError extends Error {
  constructor(public readonly kind:"configuration"|"http"|"timeout"|"transport"|"invalid_response"|"unsettled",public readonly status?:number,public readonly retryAfterSeconds?:number){super("Napster "+kind);this.name="NapsterError";}
@@ -18,7 +18,7 @@ export function createNapsterReadClient(key:string,transport:typeof fetch=fetch)
  const getSession=async(id:string)=>{const expected=providerId.parse(id);const result=parse(sessionSchema,await request("/public/sessions/"+encodeURIComponent(expected)));if(result.id!==expected)throw new NapsterError("invalid_response");return result;};
  return {
   listAgents:async()=>parse(agentListSchema,await request("/public/agents")),
-  getAgent:async(id:string)=>{const expected=providerId.parse(id);const a=parse(agentSchema,await request("/public/agents/"+encodeURIComponent(expected)));if(a.id!==expected)throw new NapsterError("invalid_response");return a;},
+  getAgent:async(id:string)=>{const expected=providerId.parse(id);const a=parse(agentDetailSchema,await request("/public/agents/"+encodeURIComponent(expected)));if(a.id!==expected)throw new NapsterError("invalid_response");return a;},
   getSession,
   // Only call with a trusted server-owned connection binding. A DELETE response is never closure evidence.
   terminateAndInspect:async(id:string)=>{const expected=providerId.parse(id);let initial:Awaited<ReturnType<typeof getSession>>|undefined;

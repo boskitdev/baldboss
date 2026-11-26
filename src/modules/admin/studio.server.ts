@@ -4,6 +4,8 @@ import {z} from "zod";
 import {withDatabase} from "@/integrations/database/transaction.server";
 import {users,criteria,criterionVersions,rubrics,rubricVersions,rubricItems,bosses,appConfig,auditLogs,sessions} from "@/integrations/database/schema";
 import {criterionInput,rubricInput,bossInput} from "./studio-schema";
+import {resolveMeetingPolicy} from "@/config/policies";
+import {inspectAgent} from "@/modules/bosses/configuration";
 import {getNapsterReadClient} from "@/integrations/napster/client.server";
 type Db=Parameters<Parameters<typeof withDatabase>[0]>[0];
 type Tx=Parameters<Parameters<Db["transaction"]>[0]>[0];
@@ -56,24 +58,49 @@ export async function archiveDefinition(actor:string,type:"criteria"|"rubrics",i
  else{const [r]=await tx.select().from(rubrics).where(eq(rubrics.id,id)).for("update");if(!r)throw Error("Missing rubric");const [used]=await tx.select({id:bosses.id}).from(bosses).innerJoin(rubricVersions,eq(bosses.rubricVersionId,rubricVersions.id)).where(and(eq(rubricVersions.rubricId,id),eq(bosses.status,"published"))).limit(1);if(used)throw Error("Rubric assigned to published Boss");await tx.update(rubrics).set({status:"archived",archivedAt:new Date()}).where(eq(rubrics.id,id));}
  await audit(tx,actor,"archive",type,id);
  }));}
+async function requirePublishedRubric(tx:Tx,id:string){const [r]=await tx.select({id:rubricVersions.id}).from(rubricVersions).innerJoin(rubrics,eq(rubrics.id,rubricVersions.rubricId)).where(and(eq(rubricVersions.id,id),eq(rubricVersions.status,"published"),eq(rubrics.status,"published")));if(!r)throw Error("Published rubric required");}
+async function configurationWindow(tx:Tx,agentIds:string[],bossId?:string){
+ const [g]=await tx.select().from(appConfig).where(eq(appConfig.id,"global"));
+ if(!g||g.liveEnabled)throw Error("Disable live admission before provider configuration changes");
+ const [active]=await tx.select({id:sessions.id}).from(sessions).where(and(inArray(sessions.status,["pending","active","disconnected","ending"]),sql`(${sessions.bossId}::text = ${bossId??""} OR ${sessions.configSnapshot}->'boss'->>'agentId' IN (${sql.join(agentIds.map(x=>sql`${x}`),sql`, `)}))`)).limit(1);
+ if(active)throw Error("Boss or shared agent has unfinished sessions");return g;
+}
 export async function saveBoss(actor:string,input:unknown,id?:string){
  const v=bossInput.parse(input);
- // Check administrator before any provider request; GET only, no provider configuration changes.
- await withDatabase(db=>db.transaction(tx=>admin(tx,actor)));
- const agent=await getNapsterReadClient().getAgent(v.napsterAgentId);
- if(v.avatarRef&&v.avatarRef!==agent.companionId)throw Error("Companion mapping mismatch");
+ const previous=await withDatabase(db=>db.transaction(async tx=>{await admin(tx,actor);if(!id)return null;const [b]=await tx.select().from(bosses).where(eq(bosses.id,z.uuid().parse(id)));if(!b||b.status==="archived"||b.slug!==v.slug)throw Error("Boss unavailable");return b;}));
+ const verified=inspectAgent(v,await getNapsterReadClient().getAgent(v.napsterAgentId));
  return withDatabase(db=>db.transaction(async tx=>{await admin(tx,actor);
- const [rubric]=await tx.select({id:rubricVersions.id}).from(rubricVersions).innerJoin(rubrics,eq(rubrics.id,rubricVersions.rubricId)).where(and(eq(rubricVersions.id,v.rubricVersionId),eq(rubricVersions.status,"published"),eq(rubrics.status,"published")));if(!rubric)throw Error("Published rubric required");
- const fields={...v,avatarRef:agent.companionId,researchConfig:{...v.researchConfig,providerSearchEnabled:agent.useWebSearch??null,verifiedMapping:true,syncStatus:"not-synchronized"}};
- const [b]=id?await tx.update(bosses).set({...fields,configRevision:sql`${bosses.configRevision}+1`,updatedAt:new Date()}).where(and(eq(bosses.id,z.uuid().parse(id)),eq(bosses.slug,v.slug),eq(bosses.status,"draft"))).returning():await tx.insert(bosses).values(fields).returning();
- if(!b)throw Error("Only drafts can be edited");await audit(tx,actor,"save-draft","boss",b.id);return b;
+ const [current]=id?await tx.select().from(bosses).where(eq(bosses.id,id)).for("update"):[undefined];
+ if(id&&(!current||!previous||current.configRevision!==previous.configRevision||current.status!==previous.status||current.slug!==v.slug))throw Error("Boss changed; reload");
+ const g=await configurationWindow(tx,[...new Set([v.napsterAgentId,...(current?[current.napsterAgentId]:[])])],id);
+ resolveMeetingPolicy(g.meetingPolicy,v.meetingPolicyOverride);await requirePublishedRubric(tx,v.rubricVersionId);
+ if(current?.status==="published"&&verified.researchConfig.syncStatus!=="matched")throw Error("Published configuration must match provider readback");
+ const fields={...v,...verified};
+ const [b]=id?await tx.update(bosses).set({...fields,configRevision:sql`${bosses.configRevision}+1`,updatedAt:new Date()}).where(eq(bosses.id,id)).returning():await tx.insert(bosses).values(fields).returning();
+ await audit(tx,actor,"save-configuration","boss",b.id);return b;
  }));
 }
-export async function changeBossStatus(actor:string,id:string,operation:"publish"|"default"|"archive"){return withDatabase(db=>db.transaction(async tx=>{
+export async function changeBossStatus(actor:string,id:string,operation:"publish"|"default"|"archive"){
+ z.uuid().parse(id);
+ let publication:{revision:number;verified:ReturnType<typeof inspectAgent>}|undefined;
+ if(operation==="publish"){
+  const b=await withDatabase(db=>db.transaction(async tx=>{await admin(tx,actor);const [row]=await tx.select().from(bosses).where(eq(bosses.id,id));if(!row||row.status!=="draft")throw Error("Draft Boss required");return row;}));
+  const input=bossInput.parse({slug:b.slug,displayName:b.displayName,description:b.description,specialization:b.specialization,napsterAgentId:b.napsterAgentId,avatarRef:b.avatarRef,personaInstructions:b.personaInstructions,rubricVersionId:b.rubricVersionId,researchConfig:{enabled:z.object({enabled:z.boolean()}).parse(b.researchConfig).enabled},meetingPolicyOverride:b.meetingPolicyOverride??{}});
+  publication={revision:b.configRevision,verified:inspectAgent(input,await getNapsterReadClient().getAgent(b.napsterAgentId))};
+  if(publication.verified.researchConfig.syncStatus!=="matched")throw Error("Provider configuration must match before publication");
+ }
+ return withDatabase(db=>db.transaction(async tx=>{
  await admin(tx,actor);
- const [b]=await tx.select().from(bosses).where(eq(bosses.id,z.uuid().parse(id))).for("update");if(!b)throw Error("Missing Boss");
- if(operation==="publish"){throw Error("Boss publication blocked until provider safety and configuration synchronization are verified");}
+ const [b]=await tx.select().from(bosses).where(eq(bosses.id,id)).for("update");if(!b)throw Error("Missing Boss");
+ if(operation==="publish"){
+  if(!publication||b.status!=="draft"||b.configRevision!==publication.revision||!b.rubricVersionId)throw Error("Boss changed; reload");
+  const g=await configurationWindow(tx,[b.napsterAgentId],id);resolveMeetingPolicy(g.meetingPolicy,b.meetingPolicyOverride);await requirePublishedRubric(tx,b.rubricVersionId);
+  const [existing]=await tx.select({id:bosses.id}).from(bosses).where(eq(bosses.status,"published")).limit(1);
+  // Catalog publication does not authorize any live connection.
+  await tx.update(bosses).set({...publication.verified,status:"published",isDefault:!existing,configRevision:sql`${bosses.configRevision}+1`,updatedAt:new Date()}).where(eq(bosses.id,id));
+ }
  if(operation==="default"){if(b.status!=="published")throw Error("Published Boss required");await tx.update(bosses).set({isDefault:false}).where(eq(bosses.isDefault,true));await tx.update(bosses).set({isDefault:true}).where(eq(bosses.id,id));}
  if(operation==="archive"){if(b.isDefault)throw Error("Select another default before archiving");const [active]=await tx.select({id:sessions.id}).from(sessions).where(and(eq(sessions.bossId,id),inArray(sessions.status,["pending","active","disconnected","ending"]))).limit(1);if(active)throw Error("Boss has unfinished sessions");await tx.update(bosses).set({status:"archived",archivedAt:new Date()}).where(eq(bosses.id,id));}
  await audit(tx,actor,operation,"boss",id);
- }));}
+ }));
+}

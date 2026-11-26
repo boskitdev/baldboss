@@ -2,6 +2,7 @@ import { z } from "zod";
 export const providerId=z.string().min(1).max(200).regex(/^[A-Za-z0-9_-]+$/);
 const text=z.string().min(1).max(16000);
 export const agentSchema=z.object({id:providerId,name:z.string(),companionId:providerId,mode:z.string().optional(),useWebSearch:z.boolean().optional(),disableIdleTimeout:z.boolean().optional(),voiceId:z.string().nullable().optional()});
+export const agentDetailSchema=agentSchema.extend({providerSettings:z.object({instructions:z.string().optional()}).optional()});
 export const agentListSchema=z.union([z.array(agentSchema),z.object({items:z.array(agentSchema),totalCount:z.number().optional()})]);
 export const connectionSchema=z.object({token:z.string().min(1).max(65536),connection:z.object({id:providerId})});
 export const sessionSchema=z.object({id:providerId,status:z.enum(["pending","started","closed","failed"]),cost:z.number().finite().nonnegative().nullable().optional(),closedAt:z.number().int().nonnegative().nullable().optional(),closeReason:z.string().nullable().optional(),conversation:z.object({items:z.array(z.object({role:z.enum(["agent","user"]),text:z.string(),timestamp:z.number()}))}).optional()});
