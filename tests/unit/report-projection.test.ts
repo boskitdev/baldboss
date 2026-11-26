@@ -1,0 +1,5 @@
+import {expect,it} from "vitest";
+import {newShareToken,tokenHash} from "../../src/modules/reports/share-token";
+import {projectReport} from "../../src/modules/reports/projection";
+it("uses random opaque 256-bit tokens and hash-only identifiers",()=>{const a=newShareToken(),b=newShareToken();expect(a).toMatch(/^[A-Za-z0-9_-]{43}$/);expect(a).not.toBe(b);expect(tokenHash(a)).toMatch(/^[a-f0-9]{64}$/);expect(tokenHash("invalid")).toBeNull();});
+it("allowlists report data and strips private extra fields",()=>{const r=projectReport({boss:{name:"Boss",agentId:"PRIVATE"},rubric:{name:"Rubric",items:[]},original:{summary:"Idea",fields:{}},revised:null,initial:null,final:null,comparison:null,verdict:null,contributions:[],research:[{claim:"Claim",summary:"Evidence",sourceUrl:"javascript:alert(1)",sourceTitle:null,verificationStatus:"unverified"}],methodology:"Coverage",transcript:"PRIVATE",email:"PRIVATE",providerConnectionId:"PRIVATE"},"partial");expect(JSON.stringify(r)).not.toContain("PRIVATE");expect(r.research[0].sourceUrl).toBeNull();expect(r.status).toBe("partial");});
