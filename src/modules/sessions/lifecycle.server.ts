@@ -1,5 +1,5 @@
 import "server-only";
-import {and,eq,asc} from "drizzle-orm";
+import {and,eq,asc,sql} from "drizzle-orm";
 import {z} from "zod";
 import {withDatabase} from "@/integrations/database/transaction.server";
 import {sessions,sessionEvents,sessionMessages,proposalRevisions,assessments,contributions,researchFindings,evaluationReports,users} from "@/integrations/database/schema";
@@ -62,8 +62,8 @@ export async function resolveUserChange(owner:string,id:string,version:number,ke
 export async function freezeRevision(owner:string,id:string,version:number,key:string){
  return withDatabase(db=>db.transaction(async tx=>{const s=await locked(tx,owner,id,version,key);idle(s,"improvement");
  const [original]=await tx.select().from(proposalRevisions).where(and(eq(proposalRevisions.sessionId,id),eq(proposalRevisions.revisionNo,0)));if(!original)throw Error("Original unavailable");
- const accepted=await tx.select().from(contributions).where(and(eq(contributions.sessionId,id),eq(contributions.status,"accepted"))).orderBy(asc(contributions.resolvedAt),asc(contributions.id));
- const content=applyAcceptedChanges(proposalSchema.parse(original.content),accepted);
+ const accepted=await tx.select({id:contributions.id,fieldKey:contributions.fieldKey,beforeValue:sql<string>`${contributions.beforeValue}::text`,afterValue:sql<string>`${contributions.afterValue}::text`}).from(contributions).where(and(eq(contributions.sessionId,id),eq(contributions.status,"accepted"))).orderBy(asc(contributions.resolvedAt),asc(contributions.id));
+ const content=applyAcceptedChanges(proposalSchema.parse(original.content),accepted.map(c=>({...c,beforeValue:c.beforeValue===null?null:JSON.parse(c.beforeValue),afterValue:c.afterValue===null?null:JSON.parse(c.afterValue)})));
  const [r]=await tx.insert(proposalRevisions).values({sessionId:id,revisionNo:1,kind:"revised",content,summary:content.summary,frozenAt:new Date(),timelineCutoff:s.nextTimelineSequence-1n}).returning();
  for(const c of accepted)await tx.update(contributions).set({appliedRevisionId:r.id}).where(eq(contributions.id,c.id));
  const evidence=await tx.select({id:researchFindings.id}).from(researchFindings).where(eq(researchFindings.sessionId,id));
