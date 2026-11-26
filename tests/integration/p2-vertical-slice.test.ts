@@ -11,6 +11,7 @@ import {activateIsolatedFixture,freezePitch,enterImprovement,proposeChange,resol
 import {executeBoundTool} from "../../src/modules/sessions/tools.server";
 import {persistAssessment} from "../../src/modules/evaluation/persistence.server";
 import {finalizeReport} from "../../src/modules/reports/report.server";
+import {loadPublishedBoss,loadPublishedBossCatalog} from "../../src/modules/bosses/catalog.server";
 import {getPinnedAgentId,getPinnedBossName} from "../../src/modules/bosses/configuration";
 import {runtimeRubricSchema} from "../../src/modules/evaluation/engine";
 const isolated=process.env.VERCEL_ENV==="preview"&&process.env.BALDBOSS_PREVIEW_ISOLATED==="1"&&process.env.BALDBOSS_RUN_DB_TESTS==="1"&&!!process.env.DATABASE_URL;
@@ -32,7 +33,7 @@ it.skipIf(!isolated)("isolated real Neon studio -> reservation -> pitch -> asses
  // Exercise the real application publication service with an isolated, mocked provider boundary.
  await expect(changeBossStatus(owner.id,b.id,"publish")).rejects.toThrow("Administrator required");
  await changeBossStatus(admin.id,b.id,"publish");await changeBossStatus(admin.id,b.id,"default");
- expect((await db.select().from(bosses).where(eq(bosses.isDefault,true))).map(x=>x.id)).toEqual([b.id]);
+ expect((await loadPublishedBossCatalog()).defaultBoss?.id).toBe(b.id);expect((await loadPublishedBoss(b.id))?.napsterAgentId).toBe(bossInput.napsterAgentId);
  const input={bossId:b.id,admissionKey:tag,brief:"Synthetic idea"};
  await expect(admitSession(owner.id,input)).rejects.toThrow("Live admission disabled");
  const [a,duplicate]=await Promise.all([reserveIsolatedFixture(owner.id,input,policy),reserveIsolatedFixture(owner.id,input,policy)]);expect(a.id).toBe(duplicate.id);
@@ -77,16 +78,16 @@ it.skipIf(!isolated)("isolated real Neon studio -> reservation -> pitch -> asses
  const alternative={...bossInput,slug:slug+"-alternate",displayName:"Alternative Operations Boss",napsterAgentId:bossInput.napsterAgentId+"-alternate",rubricVersionId:next.versionId,personaInstructions:"Fixture persona v2",meetingPolicyOverride:{pitchSeconds:90,improvementSeconds:55,verdictSeconds:25}};
  const bad=await saveBoss(admin.id,{...alternative,slug:slug+"-mismatch",personaInstructions:"Unmatched persona"});await expect(changeBossStatus(admin.id,bad.id,"publish")).rejects.toThrow("Provider configuration must match");await changeBossStatus(admin.id,bad.id,"archive");
  const alt=await saveBoss(admin.id,alternative);await changeBossStatus(admin.id,alt.id,"publish");await changeBossStatus(admin.id,alt.id,"default");
- expect((await db.select().from(bosses).where(eq(bosses.isDefault,true))).map(x=>x.id)).toEqual([alt.id]);
+ expect((await loadPublishedBossCatalog()).defaultBoss?.id).toBe(alt.id);expect((await loadPublishedBoss(b.id))?.id).toBe(b.id);expect((await loadPublishedBossCatalog()).defaultBoss?.id).toBe(alt.id);
  await expect(changeBossStatus(admin.id,alt.id,"archive")).rejects.toThrow("Select another default");
- await saveBoss(admin.id,{...alternative,displayName:"Alternative Operations Director"},alt.id);
+ await saveBoss(admin.id,{...alternative,displayName:"Alternative Operations Director"},alt.id);expect((await loadPublishedBossCatalog()).defaultBoss?.displayName).toBe("Alternative Operations Director");
  const second=await reserveIsolatedFixture(other.id,{bossId:alt.id,admissionKey:randomUUID()},policy);expect(runtimeRubricSchema.parse((second.configSnapshot as {rubric:unknown}).rubric).items.map(i=>i.weightBps)).toEqual([7000,3000]);expect((second.configSnapshot as {boss:{persona:string}}).boss.persona).toBe("Fixture persona v2");
  expect(getPinnedAgentId(second.configSnapshot)).toBe(alternative.napsterAgentId);expect(getPinnedBossName(second.configSnapshot)).toBe("Alternative Operations Director");expect(second.configSnapshot).toMatchObject({boss:{avatarRef:"fixture-companion-"+alternative.napsterAgentId,voiceId:"fixture-voice-"+alternative.napsterAgentId},meetingPolicy:{pitchSeconds:90,improvementSeconds:55,verdictSeconds:25}});
  await expect(saveBoss(admin.id,{...alternative,displayName:"Must not edit active agent"},alt.id)).rejects.toThrow("unfinished sessions");
  const [old]=await db.select().from(evaluationReports).where(eq(evaluationReports.id,report.id));expect(old.snapshot).toEqual(report.snapshot);
  const [oldSession]=await db.select().from(sessions).where(eq(sessions.id,s.id));expect(runtimeRubricSchema.parse((oldSession.configSnapshot as {rubric:unknown}).rubric).items.map(i=>i.weightBps)).toEqual([3000,7000]);expect(getPinnedAgentId(oldSession.configSnapshot)).toBe(bossInput.napsterAgentId);expect(getPinnedBossName(oldSession.configSnapshot)).toBe("Synthetic Boss");expect(oldSession.configSnapshot).toMatchObject({meetingPolicy:{pitchSeconds:40,improvementSeconds:75,verdictSeconds:15}});
  const secondActive=await activateIsolatedFixture(other.id,second.id);await markEnding(other.id,second.id,secondActive.rowVersion,"end");await settleIsolatedFixture(other.id,second.id,{seconds:0,cost:0n,closureConfirmed:true});
- await changeBossStatus(admin.id,b.id,"archive");
+ await changeBossStatus(admin.id,b.id,"archive");expect(await loadPublishedBoss(b.id)).toBeNull();
  // Cleanup synthetic default only on the isolated database, never production.
  await db.update(bosses).set({isDefault:false,status:"archived",archivedAt:new Date()}).where(eq(bosses.id,alt.id));
  for(const u of [owner,other,admin])await db.update(users).set({status:"deleted",deletedAt:new Date()}).where(eq(users.id,u.id));
