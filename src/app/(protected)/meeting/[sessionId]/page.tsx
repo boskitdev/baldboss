@@ -1,6 +1,16 @@
 import {requireSessionOwner,requireUser} from "@/common/server/auth";
 import Link from "next/link";
 import {getPinnedBossName} from "@/modules/bosses/configuration";
-export default async function Meeting({params}:{params:Promise<{sessionId:string}>}){const {sessionId}=await params,s=await requireSessionOwner(sessionId),u=await requireUser();
- return <main className="mx-auto max-w-6xl space-y-5 p-6"><h1 className="text-3xl font-bold">{getPinnedBossName(s.configSnapshot)}</h1><p>Status: {s.status} · Round: {s.currentStage} · Processing: {s.processingState}</p><div className="grid gap-4 md:grid-cols-2"><section className="min-h-64 rounded border border-zinc-700 p-6"><h2 className="font-bold">Avatar</h2><p className="mt-3">Live media unavailable. No connection token has been issued.</p><div id="napster-avatar-container"/><button disabled className="mt-5 rounded bg-zinc-800 p-2">Microphone unavailable</button></section><section className="rounded border border-zinc-700 p-6"><h2 className="font-bold">Evaluation panel</h2><p>Allowance: {Math.max(0,u.grantedSeconds-u.reservedSeconds-u.chargedSeconds)}s available</p><p>Session deadline: {s.expiresAt.toISOString()}</p><p>Research and evaluation results appear in Meeting Detail when persisted.</p></section></div><Link href={"/dashboard/meetings/"+s.id}>Meeting Detail</Link></main>;
+import {runtimeRubricSchema} from "@/modules/evaluation/engine";
+import {getDatabase} from "@/integrations/database/client.server";
+import {assessments,assessmentItems,contributions,researchFindings} from "@/integrations/database/schema";
+import {eq,inArray} from "drizzle-orm";
+import {LiveMeeting} from "@/modules/sessions/components/live-meeting";
+import {controlledReady,authorizedTestIdentity} from "@/modules/sessions/controlled-policy";
+export default async function Meeting({params}:{params:Promise<{sessionId:string}>}){const {sessionId}=await params,s=await requireSessionOwner(sessionId),u=await requireUser(),db=getDatabase();
+ const rubric=runtimeRubricSchema.parse((s.configSnapshot as {rubric:unknown}).rubric);
+ const a=await db.select().from(assessments).where(eq(assessments.sessionId,s.id));const items=a.length?await db.select().from(assessmentItems).where(inArray(assessmentItems.assessmentId,a.map(x=>x.id))):[];
+ const c=await db.select().from(contributions).where(eq(contributions.sessionId,s.id));const research=await db.select({id:researchFindings.id}).from(researchFindings).where(eq(researchFindings.sessionId,s.id));
+ const score=(id:string,phase:"initial"|"final")=>{const item=items.find(x=>x.assessmentId===a.find(y=>y.phase===phase)?.id&&x.rubricItemId===id);return item?(item.score??item.status):null;};
+ return <main className="mx-auto max-w-6xl space-y-5 p-6"><h1 className="text-3xl font-bold">{getPinnedBossName(s.configSnapshot)}</h1><p>Meeting status: {s.status}</p><LiveMeeting id={s.id} available={Math.max(0,u.grantedSeconds-u.reservedSeconds-u.chargedSeconds)} status={s.status} stage={s.currentStage} processing={s.processingState} deadline={(s.processingDeadlineAt??s.stageDeadlineAt??s.expiresAt).toISOString()} absoluteDeadline={s.expiresAt.toISOString()} rowVersion={s.rowVersion} canConnect={s.status==="pending"&&!s.providerConnectionId&&s.budgetPool==="reserve"&&controlledReady()&&authorizedTestIdentity(u.clerkUserId,process.env.BALDBOSS_TEST_CLERK_IDS)} criteria={rubric.items.map(i=>({id:i.id,name:i.name,weightBps:i.weightBps,initial:score(i.id,"initial"),final:score(i.id,"final")}))} contributions={c.map(x=>({id:x.id,field:x.fieldKey,before:x.beforeValue,after:x.afterValue,status:x.status}))} researchCount={research.length}/><Link href={"/dashboard/meetings/"+s.id}>Meeting Detail</Link></main>;
 }
