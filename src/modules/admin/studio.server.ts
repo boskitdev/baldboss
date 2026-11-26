@@ -5,8 +5,9 @@ import {withDatabase} from "@/integrations/database/transaction.server";
 import {users,criteria,criterionVersions,rubrics,rubricVersions,rubricItems,bosses,appConfig,auditLogs,sessions} from "@/integrations/database/schema";
 import {criterionInput,rubricInput,bossInput} from "./studio-schema";
 import {getNapsterReadClient} from "@/integrations/napster/client.server";
-type Tx=Parameters<Parameters<Parameters<typeof withDatabase>[0]>[0]["transaction"]>[0]>[0];
-async function admin(tx:Tx,actorId:string){const [u]=await tx.select().from(users).where(eq(users.id,z.uuid().parse(actorId))).for("update");if(u?.status!=="active"||u.role!=="admin")throw Error("Administrator required");}
+type Db=Parameters<Parameters<typeof withDatabase>[0]>[0];
+type Tx=Parameters<Parameters<Db["transaction"]>[0]>[0];
+async function admin(tx:Tx,actorId:string){await tx.select().from(appConfig).where(eq(appConfig.id,"global")).for("update");const [u]=await tx.select().from(users).where(eq(users.id,z.uuid().parse(actorId))).for("update");if(u?.status!=="active"||u.role!=="admin")throw Error("Administrator required");}
 async function audit(tx:Tx,actorId:string,action:string,resourceType:string,resourceId:string){await tx.insert(auditLogs).values({actorUserId:actorId,actorType:"admin",action,resourceType,resourceId,outcome:"success"});}
 export async function saveCriterion(actor:string,input:unknown,id?:string,draftId?:string){
  const v=criterionInput.parse(input);
@@ -61,7 +62,7 @@ export async function saveBoss(actor:string,input:unknown,id?:string){
  await withDatabase(db=>db.transaction(tx=>admin(tx,actor)));
  const agent=await getNapsterReadClient().getAgent(v.napsterAgentId);
  if(v.avatarRef&&v.avatarRef!==agent.companionId)throw Error("Companion mapping mismatch");
- return withDatabase(db=>db.transaction(async tx=>{await tx.select().from(appConfig).where(eq(appConfig.id,"global")).for("update");await admin(tx,actor);
+ return withDatabase(db=>db.transaction(async tx=>{await admin(tx,actor);
  const [rubric]=await tx.select({id:rubricVersions.id}).from(rubricVersions).innerJoin(rubrics,eq(rubrics.id,rubricVersions.rubricId)).where(and(eq(rubricVersions.id,v.rubricVersionId),eq(rubricVersions.status,"published"),eq(rubrics.status,"published")));if(!rubric)throw Error("Published rubric required");
  const fields={...v,avatarRef:agent.companionId,researchConfig:{...v.researchConfig,providerSearchEnabled:agent.useWebSearch??null,verifiedMapping:true,syncStatus:"not-synchronized"}};
  const [b]=id?await tx.update(bosses).set({...fields,configRevision:sql`${bosses.configRevision}+1`,updatedAt:new Date()}).where(and(eq(bosses.id,z.uuid().parse(id)),eq(bosses.slug,v.slug),eq(bosses.status,"draft"))).returning():await tx.insert(bosses).values(fields).returning();
@@ -69,7 +70,7 @@ export async function saveBoss(actor:string,input:unknown,id?:string){
  }));
 }
 export async function changeBossStatus(actor:string,id:string,operation:"publish"|"default"|"archive"){return withDatabase(db=>db.transaction(async tx=>{
- await tx.select().from(appConfig).where(eq(appConfig.id,"global")).for("update");await admin(tx,actor);
+ await admin(tx,actor);
  const [b]=await tx.select().from(bosses).where(eq(bosses.id,z.uuid().parse(id))).for("update");if(!b)throw Error("Missing Boss");
  if(operation==="publish"){throw Error("Boss publication blocked until provider safety and configuration synchronization are verified");}
  if(operation==="default"){if(b.status!=="published")throw Error("Published Boss required");await tx.update(bosses).set({isDefault:false}).where(eq(bosses.isDefault,true));await tx.update(bosses).set({isDefault:true}).where(eq(bosses.id,id));}
