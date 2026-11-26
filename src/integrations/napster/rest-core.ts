@@ -1,14 +1,14 @@
 import { z } from "zod";
-import { agentListSchema,agentDetailSchema,sessionSchema,providerId,isSettled } from "./contracts";
+import { agentListSchema,agentDetailSchema,connectionSchema,sessionSchema,providerId,isSettled } from "./contracts";
 const origin="https://napster-api.napster.com";
 export class NapsterError extends Error {
  constructor(public readonly kind:"configuration"|"http"|"timeout"|"transport"|"invalid_response"|"unsettled",public readonly status?:number,public readonly retryAfterSeconds?:number){super("Napster "+kind);this.name="NapsterError";}
 }
 export function createNapsterReadClient(key:string,transport:typeof fetch=fetch){
  if(!key.trim())throw new NapsterError("configuration");
- async function request(path:string,method:"GET"|"DELETE"="GET"){
+ async function request(path:string,method:"GET"|"DELETE"|"POST"|"PATCH"="GET",body?:unknown){
   let response:Response;
-  try{response=await transport(origin+path,{method,headers:{"X-Api-Key":key,"Accept":"application/json"},redirect:"error",cache:"no-store",signal:AbortSignal.timeout(12000)});}
+  try{response=await transport(origin+path,{method,headers:{"X-Api-Key":key,"Accept":"application/json",...(body===undefined?{}:{"Content-Type":"application/json"})},body:body===undefined?undefined:JSON.stringify(body),redirect:"error",cache:"no-store",signal:AbortSignal.timeout(12000)});}
   catch(e){throw new NapsterError(e instanceof Error&&(e.name==="TimeoutError"||e.name==="AbortError")?"timeout":"transport");}
   if(!response.ok){const raw=response.headers.get("retry-after");const n=raw===null?NaN:Number(raw);throw new NapsterError("http",response.status,Number.isFinite(n)&&n>=0?n:undefined);}
   if(method==="DELETE")return null;
@@ -20,6 +20,10 @@ export function createNapsterReadClient(key:string,transport:typeof fetch=fetch)
   listAgents:async()=>parse(agentListSchema,await request("/public/agents")),
   getAgent:async(id:string)=>{const expected=providerId.parse(id);const a=parse(agentDetailSchema,await request("/public/agents/"+encodeURIComponent(expected)));if(a.id!==expected)throw new NapsterError("invalid_response");return a;},
   getSession,
+  // No automatic retry of non-idempotent creation.
+  createConnection:async(agentId:string,sessionId:string,profile:Record<string,unknown>)=>parse(connectionSchema,await request("/public/agents/"+encodeURIComponent(providerId.parse(agentId))+"/connections","POST",{channelType:"webrtc",modality:"video",tags:{baldbossSession:z.uuid().parse(sessionId)},externalClientProfile:profile})),
+  listSessions:async(pageIndex=0)=>parse(z.object({items:z.array(sessionSchema),totalCount:z.number().int().nonnegative().optional()}),await request("/public/sessions?pageSize=100&pageIndex="+z.number().int().min(0).max(100).parse(pageIndex))),
+  patchAgent:async(id:string,patch:unknown)=>{const expected=providerId.parse(id);await request("/public/agents/"+encodeURIComponent(expected),"PATCH",patch);const a=parse(agentDetailSchema,await request("/public/agents/"+encodeURIComponent(expected)));if(a.id!==expected)throw new NapsterError("invalid_response");return a;},
   // Only call with a trusted server-owned connection binding. A DELETE response is never closure evidence.
   terminateAndInspect:async(id:string)=>{const expected=providerId.parse(id);let initial:Awaited<ReturnType<typeof getSession>>|undefined;
     try{initial=await getSession(expected);}catch(e){

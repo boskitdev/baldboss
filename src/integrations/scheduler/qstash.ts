@@ -1,0 +1,20 @@
+import {createHash,createHmac,timingSafeEqual} from "node:crypto";
+import {z} from "zod";
+export const deadlineJob=z.object({sessionId:z.uuid(),generation:z.uuid(),deadline:z.number().int().positive()}).strict();
+export type DeadlineJob=z.infer<typeof deadlineJob>;
+export function verifySchedulerSignature(signature:string,body:string,url:string,keys:string[],now=Math.floor(Date.now()/1000)){
+ try{
+  if(signature.length>8192||body.length>8192)return false;
+  const [header,payload,mac,...extra]=signature.split(".");if(extra.length||!header||!payload||!mac)return false;
+  const h=JSON.parse(Buffer.from(header,"base64url").toString());if(h.alg!=="HS256")return false;
+  const p=z.object({iss:z.literal("Upstash"),sub:z.literal(url),exp:z.number().int(),nbf:z.number().int(),iat:z.number().int(),body:z.string()}).parse(JSON.parse(Buffer.from(payload,"base64url").toString()));
+  if(p.exp<now||p.nbf>now||p.iat>now+30)return false;
+  const hash=createHash("sha256").update(body).digest("base64url");if(p.body.replace(/=+$/,"")!==hash)return false;
+  const supplied=Buffer.from(mac,"base64url");return keys.filter(Boolean).some(key=>{const expected=createHmac("sha256",key).update(header+"."+payload).digest();return supplied.length===expected.length&&timingSafeEqual(supplied,expected);});
+ }catch{return false;}
+}
+export async function scheduleDeadline(job:DeadlineJob,config:{token:string;url:string},transport:typeof fetch=fetch){
+ const data=deadlineJob.parse(job),url=new URL(config.url);if(url.protocol!=="https:"||url.username||url.password||url.search||url.hash||url.pathname!=="/api/internal/deadline"||!config.token)throw Error("Scheduler not configured");
+ const r=await transport("https://qstash.upstash.io/v2/publish/"+url.href,{method:"POST",headers:{Authorization:"Bearer "+config.token,"Content-Type":"application/json","Upstash-Not-Before":String(data.deadline),"Upstash-Retries":"3","Upstash-Deduplication-Id":data.generation},body:JSON.stringify(data),redirect:"error",signal:AbortSignal.timeout(10000)});
+ if(!r.ok)throw Error("Scheduler rejected deadline");return z.object({messageId:z.string().min(1)}).parse(await r.json()).messageId;
+}
