@@ -19,7 +19,8 @@
     "db:seed": "node scripts/seed.mjs",
     "lint": "eslint .",
     "db:test": "vitest run tests/integration",
-    "db:test:constraints": "node scripts/test-db-constraints.mjs"
+    "db:test:constraints": "node scripts/test-db-constraints.mjs",
+    "foundation:verify:preview": "node scripts/verify-foundation-preview.mjs"
   },
   "engines": {
     "node": ">=22"

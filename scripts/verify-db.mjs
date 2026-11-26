@@ -16,4 +16,21 @@ for (const entry of journal.entries) {
  const hash = createHash("sha256").update(readFileSync("drizzle/"+entry.tag+".sql")).digest("hex");
  if (!applied.some(a => a.hash === hash && String(a.created_at) === String(entry.when))) throw new Error("Migration hash mismatch: "+entry.tag);
 }
-console.log("Verified",Object.keys(snapshot.tables).length,"tables,",actual.length,"columns,",applied.length,"applied migrations");
+const constraints=await sql`SELECT t.relname AS table_name,c.conname AS name,c.contype AS kind,c.convalidated AS validated FROM pg_constraint c JOIN pg_class t ON t.oid=c.conrelid JOIN pg_namespace n ON n.oid=t.relnamespace WHERE n.nspname='public' AND c.contype IN ('p','u','f','c')`;
+const actualKeys=constraints.map(c=>[c.table_name,c.name,c.kind].join(":")).sort();
+const expectedKeys=Object.values(snapshot.tables).flatMap(t=>[
+ ...(Object.values(t.columns).some(c=>c.primaryKey)?[[t.name,t.name+"_pkey","p"].join(":")]:[]),
+ ...Object.keys(t.compositePrimaryKeys??{}).map(name=>[t.name,name,"p"].join(":")),
+ ...Object.keys(t.uniqueConstraints??{}).map(name=>[t.name,name,"u"].join(":")),
+ ...Object.keys(t.foreignKeys??{}).map(name=>[t.name,name,"f"].join(":")),
+ ...Object.keys(t.checkConstraints??{}).map(name=>[t.name,name,"c"].join(":"))
+]).sort();
+if(JSON.stringify(actualKeys)!==JSON.stringify(expectedKeys)||constraints.some(c=>!c.validated))throw new Error("Constraint drift: missing "+expectedKeys.filter(k=>!actualKeys.includes(k)).join(",")+"; unexpected "+actualKeys.filter(k=>!expectedKeys.includes(k)).join(","));
+const indexes=await sql`SELECT t.relname AS table_name,i.relname AS name,x.indisvalid AS valid,x.indisunique AS unique_index FROM pg_index x JOIN pg_class i ON i.oid=x.indexrelid JOIN pg_class t ON t.oid=x.indrelid JOIN pg_namespace n ON n.oid=t.relnamespace WHERE n.nspname='public' AND NOT EXISTS(SELECT 1 FROM pg_constraint c WHERE c.conindid=i.oid AND c.contype IN ('p','u'))`;
+const expectedIndexes=Object.values(snapshot.tables).flatMap(t=>Object.values(t.indexes).map(i=>[t.name,i.name,i.isUnique].join(":"))).sort();
+const actualIndexes=indexes.map(i=>[i.table_name,i.name,i.unique_index].join(":")).sort();
+if(JSON.stringify(expectedIndexes)!==JSON.stringify(actualIndexes)||indexes.some(i=>!i.valid))throw new Error("Index drift: missing "+expectedIndexes.filter(k=>!actualIndexes.includes(k)).join(",")+"; unexpected "+actualIndexes.filter(k=>!expectedIndexes.includes(k)).join(","));
+const guards=await sql`SELECT tgname FROM pg_trigger WHERE NOT tgisinternal AND tgenabled <> 'D' AND tgname IN ('criterion_version_guard','rubric_version_guard','rubric_item_guard','criteria_published_guard','rubrics_published_guard','bosses_published_guard','ledger_history_guard')`;
+if(journal.entries.some(e=>e.tag==="0002_publication_guards")&&guards.length!==7)throw new Error("Publication or ledger trigger missing");
+if(Object.keys(snapshot.tables).length!==20)throw new Error("Expected exactly 20 application tables");
+console.log("Verified",Object.keys(snapshot.tables).length,"tables,",actual.length,"columns,",constraints.length,"constraints,",indexes.length,"indexes,",applied.length,"applied migrations,",guards.length,"publication/ledger guards");
