@@ -1,3 +1,13 @@
+CREATE TYPE "public"."publication_status" AS ENUM('draft', 'published', 'archived');--> statement-breakpoint
+CREATE TYPE "public"."version_state" AS ENUM('draft', 'published');--> statement-breakpoint
+CREATE TYPE "public"."speaker" AS ENUM('user', 'boss');--> statement-breakpoint
+CREATE TYPE "public"."assessment_phase" AS ENUM('initial', 'final');--> statement-breakpoint
+CREATE TYPE "public"."assessment_status" AS ENUM('pending', 'complete', 'partial', 'failed');--> statement-breakpoint
+CREATE TYPE "public"."item_status" AS ENUM('scored', 'unknown', 'insufficient_evidence', 'not_applicable');--> statement-breakpoint
+CREATE TYPE "public"."contribution_origin" AS ENUM('user', 'boss', 'collaborative', 'research');--> statement-breakpoint
+CREATE TYPE "public"."contribution_kind" AS ENUM('revision', 'late_clarification', 'research_correction');--> statement-breakpoint
+CREATE TYPE "public"."contribution_status" AS ENUM('proposed', 'accepted', 'rejected', 'superseded');--> statement-breakpoint
+CREATE TYPE "public"."report_status" AS ENUM('complete', 'partial');--> statement-breakpoint
 CREATE TYPE "public"."user_role" AS ENUM('user', 'admin');--> statement-breakpoint
 CREATE TYPE "public"."user_status" AS ENUM('active', 'blocked', 'deleted');--> statement-breakpoint
 CREATE TYPE "public"."ledger_type" AS ENUM('grant', 'reserve', 'charge', 'release', 'adjustment');--> statement-breakpoint

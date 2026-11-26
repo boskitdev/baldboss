@@ -3099,6 +3099,96 @@
         "failed",
         "cancelled"
       ]
+    },
+    "public.publication_status": {
+      "name": "publication_status",
+      "schema": "public",
+      "values": [
+        "draft",
+        "published",
+        "archived"
+      ]
+    },
+    "public.version_state": {
+      "name": "version_state",
+      "schema": "public",
+      "values": [
+        "draft",
+        "published"
+      ]
+    },
+    "public.speaker": {
+      "name": "speaker",
+      "schema": "public",
+      "values": [
+        "user",
+        "boss"
+      ]
+    },
+    "public.assessment_phase": {
+      "name": "assessment_phase",
+      "schema": "public",
+      "values": [
+        "initial",
+        "final"
+      ]
+    },
+    "public.assessment_status": {
+      "name": "assessment_status",
+      "schema": "public",
+      "values": [
+        "pending",
+        "complete",
+        "partial",
+        "failed"
+      ]
+    },
+    "public.item_status": {
+      "name": "item_status",
+      "schema": "public",
+      "values": [
+        "scored",
+        "unknown",
+        "insufficient_evidence",
+        "not_applicable"
+      ]
+    },
+    "public.contribution_origin": {
+      "name": "contribution_origin",
+      "schema": "public",
+      "values": [
+        "user",
+        "boss",
+        "collaborative",
+        "research"
+      ]
+    },
+    "public.contribution_kind": {
+      "name": "contribution_kind",
+      "schema": "public",
+      "values": [
+        "revision",
+        "late_clarification",
+        "research_correction"
+      ]
+    },
+    "public.contribution_status": {
+      "name": "contribution_status",
+      "schema": "public",
+      "values": [
+        "proposed",
+        "accepted",
+        "rejected",
+        "superseded"
+      ]
+    },
+    "public.report_status": {
+      "name": "report_status",
+      "schema": "public",
+      "values": [
+        "complete",
+        "partial"
+      ]
     }
   },
   "schemas": {},
