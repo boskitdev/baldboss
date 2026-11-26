@@ -2,11 +2,9 @@
 
 Get roasted before you get funded.
 
-An interactive idea evaluation application. The current development foundation provides a landing page, Clerk sign-in/sign-up routes, protected dashboard and admin entry points, and a health endpoint. Live meetings remain disabled.
-
 ## Development
 
-Use Node.js 22 or later. Configure the Clerk keys from `.env.example` before running the application.
+Use Node.js 22+. Configure server-only environment variables according to `.env.example`. Never commit secrets or internal development documents.
 
 ```sh
 npm install
@@ -16,4 +14,19 @@ npm test
 npm run build
 ```
 
-Deploy using the Next.js framework preset on Vercel. Admin entry is restricted to server-configured Clerk user IDs. Database provisioning and migrations are not yet enabled.
+## Database
+
+Select an isolated database branch first. Set DATABASE_URL and, for migration/seed, DATABASE_URL_UNPOOLED where available. Confirm the target before running explicit commands.
+
+```sh
+npm run db:generate
+npm run db:check
+npm run db:migrate
+npm run db:verify
+npm run db:seed
+npm run db:seed
+```
+
+Commit generated SQL and metadata. Do not run migration or seed during application startup or normal Vercel builds. Seed creates the disabled global configuration and a replaceable Product Idea rubric with ten equal-weight criteria. Existing configuration is preserved; no fake Boss or meeting is seeded. Administrator access is determined by the server-only ADMIN_USER_IDS allowlist. Public live meetings remain disabled.
+
+See ARCHITECTURE.md for the application boundaries.
