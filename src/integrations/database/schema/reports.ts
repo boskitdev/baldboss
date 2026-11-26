@@ -1,4 +1,4 @@
-import { pgTable, uuid, text, integer, jsonb, unique, index, foreignKey } from "drizzle-orm/pg-core";
+import { pgTable, uuid, text, integer, jsonb, index, foreignKey } from "drizzle-orm/pg-core";
 import { id, ts, created, reportStatus } from "./shared";
 import { sid } from "./sessions";
 import { assessments } from "./evaluation";

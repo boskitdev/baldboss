@@ -1,0 +1,45 @@
+import { describe,expect,it,vi } from "vitest";
+import { randomUUID } from "node:crypto";
+import { createNapsterReadClient } from "../../src/integrations/napster/rest-core";
+import { normalizeResearch,rubricSchema,validateAssessment } from "../../src/integrations/napster/contracts";
+import { dispatchFeasibilityTool,parseTool } from "../../src/integrations/napster/tool-contracts";
+const item={id:randomUUID(),criterionId:randomUUID(),criterionVersionId:randomUUID(),name:"Test",weightBps:10000,evaluationInstructions:"Evaluate",researchInstructions:"Research",requiredContext:[],scoringBands:[],evidencePolicy:{}};
+const rubric=rubricSchema.parse({id:randomUUID(),name:"Test",evaluationInstructions:"Evaluate",items:[item]});
+const scored={rubricItemId:item.id,status:"scored",score:80,rationale:"Synthetic evidence",evidenceIds:[]};
+const assessment={phase:"initial",items:[scored]};
+describe("application-only provider contracts",()=>{
+ it("computes score, rejects unknown, foreign and duplicate IDs",()=>{
+ expect(validateAssessment(assessment,rubric,new Set()).score).toBe(80);
+ for(const items of [[{...scored,score:101}],[{...scored,rubricItemId:randomUUID()}],[scored,scored],[{...scored,evidenceIds:[randomUUID()]}],[{...scored,status:"unknown"}]])expect(()=>validateAssessment({phase:"initial",items},rubric,new Set())).toThrow();
+ expect(validateAssessment({phase:"initial",items:[{...scored,status:"unknown",score:null}]},rubric,new Set()).score).toBeNull();
+ });
+ it("does not invent or trust sources",()=>{
+ expect(normalizeResearch({claim:"x",summary:"y"}).verificationStatus).toBe("missing_source");
+ expect(normalizeResearch({claim:"x",summary:"y",sourceUrl:"javascript:alert(1)"}).sourceUrl).toBeNull();
+ expect(normalizeResearch({claim:"x",summary:"y",sourceUrl:"https://example.com"}).verificationStatus).toBe("unverified_source");
+ });
+ it("validates tools, refuses foreign session IDs and disabled mutations",()=>{
+ expect(()=>parseTool("get_session_state",{sessionId:randomUUID()})).toThrow();
+ expect(()=>parseTool("__proto__",{})).toThrow();
+ expect(()=>dispatchFeasibilityTool("finalize_review",{},{rubric,stage:"pitch",evidenceIds:new Set()})).toThrow();
+ expect(dispatchFeasibilityTool("get_evaluation_rubric",{},{rubric,stage:"pitch",evidenceIds:new Set()})).toEqual(rubric);
+ });
+ it("redacts HTTP body and handles rate limit",async()=>{
+ const transport=vi.fn(async()=>new Response("secret credential",{status:429,headers:{"retry-after":"2"}}));
+ await expect(createNapsterReadClient("secret credential",transport).listAgents()).rejects.toMatchObject({message:"Napster http",status:429,retryAfterSeconds:2});
+ });
+ it("checks authoritative closure, never calls DELETE twice if already settled",async()=>{
+ const transport=vi.fn().mockResolvedValueOnce(Response.json({id:"abc",status:"started",cost:null})).mockResolvedValueOnce(new Response(null,{status:204})).mockResolvedValueOnce(Response.json({id:"abc",status:"closed",cost:0.01,closedAt:123}));
+ expect((await createNapsterReadClient("key",transport).terminateAndInspect("abc")).cost).toBe(.01);
+ expect(transport.mock.calls.map(c=>c[1].method)).toEqual(["GET","DELETE","GET"]);
+ const settled=vi.fn(async()=>Response.json({id:"abc",status:"closed",cost:0,closedAt:123}));await createNapsterReadClient("key",settled).terminateAndInspect("abc");expect(settled).toHaveBeenCalledTimes(1);
+ });
+ it("does not treat UI or delete status as closure",async()=>{
+ const transport=vi.fn().mockResolvedValueOnce(Response.json({id:"abc",status:"started"})).mockResolvedValueOnce(new Response(null,{status:204})).mockResolvedValueOnce(Response.json({id:"abc",status:"closed",cost:null,closedAt:123}));
+ await expect(createNapsterReadClient("key",transport).terminateAndInspect("abc")).rejects.toMatchObject({kind:"unsettled"});
+ });
+ it("rejects mismatched provider session and invalid IDs",async()=>{
+ const transport=vi.fn(async()=>Response.json({id:"other",status:"closed"}));const client=createNapsterReadClient("key",transport);
+ await expect(client.getSession("abc")).rejects.toMatchObject({kind:"invalid_response"});await expect(client.getSession("../agents")).rejects.toThrow();expect(transport).toHaveBeenCalledTimes(1);
+ });
+});

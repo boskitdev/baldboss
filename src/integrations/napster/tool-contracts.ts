@@ -1,0 +1,30 @@
+import { z } from "zod";
+import { assessmentSchema,normalizeResearch,researchSchema,validateAssessment,type RubricContext } from "./contracts";
+const text=z.string().min(1).max(16000),ids=z.array(z.uuid()).max(100);
+const noArgs=z.object({}).strict();
+export const toolRegistry={
+ get_session_state:noArgs,get_evaluation_rubric:noArgs,
+ update_context:z.object({key:z.string().min(1).max(100),value:text}).strict(),
+ record_evidence:researchSchema.strict(),
+ request_stage_transition:z.object({reason:text}).strict(),
+ request_stage_extension:z.object({reason:text}).strict(),
+ submit_assessment:assessmentSchema,
+ propose_change:z.object({fieldKey:z.string().min(1).max(100),before:text,after:text,rubricItemIds:ids}).strict(),
+ resolve_change:z.object({contributionId:z.uuid(),decision:z.enum(["accepted","rejected"])}).strict(),
+ finalize_review:noArgs,focus_review_panel:z.object({rubricItemId:z.uuid()}).strict()
+} as const;
+export function parseTool(name:string,args:unknown){
+ if(!Object.hasOwn(toolRegistry,name))throw Error("Unsupported tool");
+ return toolRegistry[name as keyof typeof toolRegistry].parse(args);
+}
+// Non-persisting feasibility only. Browser-originated callbacks are never authorized mutations.
+export function dispatchFeasibilityTool(name:string,args:unknown,context:{rubric:RubricContext;stage:string;evidenceIds:ReadonlySet<string>}){
+ const parsed=parseTool(name,args);
+ switch(name){
+ case "get_session_state":return {stage:context.stage,experimental:true};
+ case "get_evaluation_rubric":return context.rubric;
+ case "submit_assessment":return validateAssessment(parsed,context.rubric,context.evidenceIds);
+ case "record_evidence":return normalizeResearch(parsed);
+ default:throw Error("Tool not enabled during feasibility");
+ }
+}
