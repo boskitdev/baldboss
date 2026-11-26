@@ -39,7 +39,7 @@ export function StudioForm({namespace,id,draftId,slug:initialSlug,configuration,
  <details open={!config}><summary className="text-sm">Advanced configuration (JSON)</summary><label htmlFor={uid+"config"} className="block text-sm font-medium">Configuration</label><Textarea id={uid+"config"} name="configuration" rows={12} value={raw} onChange={e=>setRaw(e.target.value)} required className="font-mono text-xs"/></details>
  <Button type="submit" disabled={pending||!config}>{pending?"Saving…":label}</Button><p role={state.error?"alert":"status"} className="text-sm">{state.error||state.success}</p></form>
 }
-export function StudioOperation({namespace,id,draftId,operation,label}:{namespace:Namespace;id:string;draftId?:string;operation:"publish"|"archive"|"default";label:string}){
+export function StudioOperation({namespace,id,draftId,operation,label}:{namespace:Namespace;id:string;draftId?:string;operation:"publish"|"archive"|"default"|"sync";label:string}){
  const [state,action,pending]=useActionState<StudioState,FormData>(studioAction,{});
  return <form action={action} className="inline-flex flex-col gap-1"><input type="hidden" name="namespace" value={namespace}/><input type="hidden" name="id" value={id}/>{draftId&&<input type="hidden" name="draftId" value={draftId}/>}<input type="hidden" name="operation" value={operation}/><Button type="submit" disabled={pending}>{label}</Button><span role={state.error?"alert":"status"} className="text-xs">{state.error||state.success}</span></form>
 }

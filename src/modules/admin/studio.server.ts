@@ -1,5 +1,5 @@
 import "server-only";
-import {and,eq,desc,sql,inArray} from "drizzle-orm";
+import {and,eq,desc,sql,inArray,ne} from "drizzle-orm";
 import {z} from "zod";
 import {withDatabase} from "@/integrations/database/transaction.server";
 import {users,criteria,criterionVersions,rubrics,rubricVersions,rubricItems,bosses,appConfig,auditLogs,sessions} from "@/integrations/database/schema";
@@ -61,7 +61,8 @@ export async function archiveDefinition(actor:string,type:"criteria"|"rubrics",i
 async function requirePublishedRubric(tx:Tx,id:string){const [r]=await tx.select({id:rubricVersions.id}).from(rubricVersions).innerJoin(rubrics,eq(rubrics.id,rubricVersions.rubricId)).where(and(eq(rubricVersions.id,id),eq(rubricVersions.status,"published"),eq(rubrics.status,"published")));if(!r)throw Error("Published rubric required");}
 async function configurationWindow(tx:Tx,agentIds:string[],bossId?:string){
  const [g]=await tx.select().from(appConfig).where(eq(appConfig.id,"global"));
- if(!g||g.liveEnabled)throw Error("Disable live admission before provider configuration changes");
+ if(!g||g.liveEnabled||(g.usagePolicy as {controlledTestEnabled?:boolean}).controlledTestEnabled)throw Error("Disable live admission before provider configuration changes");
+ const [syncing]=await tx.select({id:bosses.id}).from(bosses).where(and(inArray(bosses.napsterAgentId,agentIds),sql`${bosses.researchConfig}->>'syncStatus'='synchronizing'`)).limit(1);if(syncing)throw Error("Provider synchronization in progress");
  const [active]=await tx.select({id:sessions.id}).from(sessions).where(and(inArray(sessions.status,["pending","active","disconnected","ending"]),sql`(${sessions.bossId}::text = ${bossId??""} OR ${sessions.configSnapshot}->'boss'->>'agentId' IN (${sql.join(agentIds.map(x=>sql`${x}`),sql`, `)}))`)).limit(1);
  if(active)throw Error("Boss or shared agent has unfinished sessions");return g;
 }
@@ -91,7 +92,7 @@ export async function changeBossStatus(actor:string,id:string,operation:"publish
  }
  return withDatabase(db=>db.transaction(async tx=>{
  await admin(tx,actor);
- const [b]=await tx.select().from(bosses).where(eq(bosses.id,id)).for("update");if(!b)throw Error("Missing Boss");
+ const [b]=await tx.select().from(bosses).where(eq(bosses.id,id)).for("update");if(!b)throw Error("Missing Boss");if((b.researchConfig as {syncStatus?:string}).syncStatus==="synchronizing")throw Error("Provider synchronization in progress");
  if(operation==="publish"){
   if(!publication||b.status!=="draft"||b.configRevision!==publication.revision||!b.rubricVersionId)throw Error("Boss changed; reload");
   const g=await configurationWindow(tx,[b.napsterAgentId],id);resolveMeetingPolicy(g.meetingPolicy,b.meetingPolicyOverride);await requirePublishedRubric(tx,b.rubricVersionId);
@@ -103,4 +104,19 @@ export async function changeBossStatus(actor:string,id:string,operation:"publish
  if(operation==="archive"){if(b.isDefault)throw Error("Select another default before archiving");const [active]=await tx.select({id:sessions.id}).from(sessions).where(and(eq(sessions.bossId,id),inArray(sessions.status,["pending","active","disconnected","ending"]))).limit(1);if(active)throw Error("Boss has unfinished sessions");await tx.update(bosses).set({status:"archived",archivedAt:new Date()}).where(eq(bosses.id,id));}
  await audit(tx,actor,operation,"boss",id);
  }));
+}
+
+export async function synchronizeBoss(actor:string,id:string){
+ z.uuid().parse(id);
+ const prior=await withDatabase(db=>db.transaction(async tx=>{await admin(tx,actor);const [b]=await tx.select().from(bosses).where(eq(bosses.id,id)).for("update");if(!b||b.status==="archived")throw Error("Boss unavailable");await configurationWindow(tx,[b.napsterAgentId],id);
+ const [shared]=await tx.select({id:bosses.id}).from(bosses).where(and(eq(bosses.napsterAgentId,b.napsterAgentId),ne(bosses.id,id),inArray(bosses.status,["draft","published"]))).limit(1);if(shared)throw Error("Shared agent cannot be changed globally");
+ await tx.update(bosses).set({researchConfig:{...b.researchConfig as object,syncStatus:"synchronizing"},updatedAt:new Date()}).where(eq(bosses.id,id));return b;}));
+ const researchConfig=z.object({enabled:z.boolean()}).parse(prior.researchConfig),api=getNapsterReadClient();
+ let verified:ReturnType<typeof inspectAgent>|undefined;
+ try{const agent=await api.getAgent(prior.napsterAgentId);if(prior.avatarRef&&prior.avatarRef!==agent.companionId)throw Error("Companion mismatch");if(researchConfig.enabled&&agent.useWebSearch!==true)throw Error("Research enablement awaits bounded provider experiment");if(agent.disableIdleTimeout!==false||agent.mode!=="conversation"||!agent.voiceId)throw Error("Provider configuration unavailable");
+ const patch={providerSettings:{...agent.providerSettings,instructions:prior.personaInstructions},useWebSearch:researchConfig.enabled};
+ const after=agent.providerSettings?.instructions===prior.personaInstructions&&agent.useWebSearch===researchConfig.enabled?agent:await api.patchAgent(agent.id,patch);
+ verified=inspectAgent({...prior,researchConfig},after);if(verified.researchConfig.syncStatus!=="matched")throw Error("Readback mismatch");
+ }catch{await withDatabase(db=>db.transaction(async tx=>{await admin(tx,actor);const [b]=await tx.select().from(bosses).where(eq(bosses.id,id)).for("update");if(b?.configRevision===prior.configRevision&&(b.researchConfig as {syncStatus?:string}).syncStatus==="synchronizing"){await tx.update(bosses).set({researchConfig:{...prior.researchConfig as object,syncStatus:"synchronization-failed"},updatedAt:new Date()}).where(eq(bosses.id,id));await tx.insert(auditLogs).values({actorUserId:actor,actorType:"admin",action:"provider-sync",resourceType:"boss",resourceId:id,outcome:"unresolved"});}}));throw Error("Provider synchronization unresolved; last verified configuration retained");}
+ return withDatabase(db=>db.transaction(async tx=>{await admin(tx,actor);const [b]=await tx.select().from(bosses).where(eq(bosses.id,id)).for("update");if(!b||b.configRevision!==prior.configRevision||(b.researchConfig as {syncStatus?:string}).syncStatus!=="synchronizing"||!verified)throw Error("Configuration changed");await tx.update(bosses).set({...verified,configRevision:b.configRevision+1,updatedAt:new Date()}).where(eq(bosses.id,id));await audit(tx,actor,"provider-sync","boss",id);}));
 }

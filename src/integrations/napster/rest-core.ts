@@ -6,7 +6,7 @@ export class NapsterError extends Error {
 }
 export function createNapsterReadClient(key:string,transport:typeof fetch=fetch){
  if(!key.trim())throw new NapsterError("configuration");
- async function request(path:string,method:"GET"|"DELETE"|"POST"|"PATCH"="GET",body?:unknown){
+ async function request(path:string,method:"GET"|"DELETE"|"POST"|"PATCH"|"PUT"="GET",body?:unknown){
   let response:Response;
   try{response=await transport(origin+path,{method,headers:{"X-Api-Key":key,"Accept":"application/json",...(body===undefined?{}:{"Content-Type":"application/json"})},body:body===undefined?undefined:JSON.stringify(body),redirect:"error",cache:"no-store",signal:AbortSignal.timeout(12000)});}
   catch(e){throw new NapsterError(e instanceof Error&&(e.name==="TimeoutError"||e.name==="AbortError")?"timeout":"transport");}
@@ -22,6 +22,8 @@ export function createNapsterReadClient(key:string,transport:typeof fetch=fetch)
   getSession,
   // No automatic retry of non-idempotent creation.
   createConnection:async(agentId:string,sessionId:string,profile:Record<string,unknown>)=>parse(connectionSchema,await request("/public/agents/"+encodeURIComponent(providerId.parse(agentId))+"/connections","POST",{channelType:"webrtc",modality:"video",tags:{baldbossSession:z.uuid().parse(sessionId)},externalClientProfile:profile})),
+  getFunction:async(id:string)=>parse(z.object({id:providerId,data:z.object({name:z.string(),description:z.string(),parameters:z.unknown()}).passthrough(),flow:z.enum(["implicit","explicit"]),prompt:z.string().nullable().optional(),url:z.string().nullable().optional(),headers:z.record(z.string(),z.string()).nullable().optional(),receiveMessages:z.boolean().optional()}).passthrough(),await request("/public/functions/"+encodeURIComponent(providerId.parse(id)))),
+  putFunction:async(id:string,input:unknown)=>request("/public/functions/"+encodeURIComponent(providerId.parse(id)),"PUT",input),
   listSessions:async(pageIndex=0)=>parse(z.object({items:z.array(sessionSchema),totalCount:z.number().int().nonnegative().optional()}),await request("/public/sessions?pageSize=100&pageIndex="+z.number().int().min(0).max(100).parse(pageIndex))),
   patchAgent:async(id:string,patch:unknown)=>{const expected=providerId.parse(id);await request("/public/agents/"+encodeURIComponent(expected),"PATCH",patch);const a=parse(agentDetailSchema,await request("/public/agents/"+encodeURIComponent(expected)));if(a.id!==expected)throw new NapsterError("invalid_response");return a;},
   // Only call with a trusted server-owned connection binding. A DELETE response is never closure evidence.
