@@ -53,7 +53,7 @@ export async function issueControlledConnection(owner:string,id:string){
  if(!deliver){await endControlledSession(id,"connection_cancelled",owner);throw Error("Connection deadline elapsed");}return grant;
 }
 export async function confirmControlledReady(owner:string,id:string){
- const prior=await withDatabase(db=>db.transaction(async tx=>{const {s,u}=await locked(tx,id,owner);if(u.status!=="active"||!s.providerConnectionId||s.status!=="pending"||s.expiresAt<=new Date())throw Error("Connection unavailable");return s;}));
+ const prior=await withDatabase(db=>db.transaction(async tx=>{const {s,u,g}=await locked(tx,id,owner);if((g.usagePolicy as {controlledTestEnabled?:boolean}).controlledTestEnabled!==true||u.status!=="active"||!s.providerConnectionId||s.status!=="pending"||s.expiresAt<=new Date())throw Error("Connection unavailable");return s;}));
  const p=await getNapsterReadClient().getSession(prior.providerConnectionId!);if(p.status!=="started"||p.tags?.baldbossSession!==id)throw Error("Provider not ready");
  return withDatabase(db=>db.transaction(async tx=>{const {s,u}=await locked(tx,id,owner);if(u.status!=="active"||s.status!=="pending"||s.providerConnectionId!==p.id||s.expiresAt<=new Date())throw Error("Connection unavailable");const policy=meetingPolicySchema.parse((s.configSnapshot as {meetingPolicy:unknown}).meetingPolicy);await tx.update(sessions).set({status:"active",startedAt:new Date(),stageDeadlineAt:new Date(Math.min(s.expiresAt.getTime(),Date.now()+policy.pitchSeconds*1000)),rowVersion:s.rowVersion+1}).where(eq(sessions.id,id));}));
 }

@@ -1,8 +1,8 @@
 import "server-only";
-import {and,eq} from "drizzle-orm";
+import {and,eq,asc} from "drizzle-orm";
 import {z} from "zod";
 import {getDatabase} from "@/integrations/database/client.server";
-import {sessions,users} from "@/integrations/database/schema";
+import {sessions,users,proposalRevisions,researchFindings} from "@/integrations/database/schema";
 import {parseTool,toolRegistry} from "@/integrations/napster/tool-contracts";
 import {runtimeRubricSchema} from "@/modules/evaluation/engine";
 import {persistAssessment} from "@/modules/evaluation/persistence.server";
@@ -28,7 +28,7 @@ async function dispatchBoundTool(binding:Binding,name:string,args:unknown,expect
  if(!s||u?.status!=="active"||s.status!=="active"||s.rowVersion!==expectedVersion||s.expiresAt<=new Date()||(s.configSnapshot as {providerMode?:string}).providerMode!==(trusted?"napster":"isolated-test"))throw Error("Untrusted or stale provider binding");
  const rubric=runtimeRubricSchema.parse((s.configSnapshot as {rubric:unknown}).rubric),key="tool:"+invocationId;
  switch(name){
- case "get_session_state":return {stage:s.currentStage,processing:s.processingState,rowVersion:s.rowVersion,contextState:{collected:(s.contextState as {collected?:unknown}).collected??{}},deadline:s.expiresAt.toISOString()};
+ case "get_session_state":{const revisions=await db.select({kind:proposalRevisions.kind,content:proposalRevisions.content}).from(proposalRevisions).where(eq(proposalRevisions.sessionId,s.id)).orderBy(asc(proposalRevisions.revisionNo));const evidence=await db.select().from(researchFindings).where(eq(researchFindings.sessionId,s.id));return {revisions,evidence,stage:s.currentStage,processing:s.processingState,rowVersion:s.rowVersion,contextState:{collected:(s.contextState as {collected?:unknown}).collected??{}},deadline:s.expiresAt.toISOString()};}
  case "get_evaluation_rubric":return rubric;
  case "update_context":{const v=toolRegistry.update_context.parse(parsed);return {rowVersion:(await updateContext(binding.ownerId,s.id,expectedVersion,key,v.key,v.value)).rowVersion};}
  case "record_evidence":if(trusted&&!(s.configSnapshot as {boss?:{research?:{enabled?:boolean}}}).boss?.research?.enabled)throw Error("Research disabled");return {rowVersion:(await recordResearch(binding.ownerId,s.id,expectedVersion,key,parsed)).rowVersion};

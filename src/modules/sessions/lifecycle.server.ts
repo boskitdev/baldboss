@@ -4,6 +4,7 @@ import {z} from "zod";
 import {withDatabase} from "@/integrations/database/transaction.server";
 import {sessions,sessionEvents,sessionMessages,proposalRevisions,assessments,contributions,researchFindings,evaluationReports,users} from "@/integrations/database/schema";
 import {proposalSchema,applyAcceptedChanges,runtimeRubricSchema} from "@/modules/evaluation/engine";
+import {controlledReady} from "./controlled-policy";
 import {normalizeResearch} from "@/integrations/napster/contracts";
 type Db=Parameters<Parameters<typeof withDatabase>[0]>[0];type Tx=Parameters<Parameters<Db["transaction"]>[0]>[0];type Session=typeof sessions.$inferSelect;
 const keySchema=z.string().min(1).max(128);
@@ -112,7 +113,7 @@ export async function extendPitch(owner:string,id:string,version:number,key:stri
  const next=new Date(s.stageDeadlineAt.getTime()+p.meetingPolicy.pitchExtensionSeconds*1000);
  if(next.getTime()+p.reservationPolicy.finalizationReserveSeconds*1000>s.expiresAt.getTime())throw Error("Insufficient finalization reserve");
  // Actual provider lifetime extension is unavailable until verified. Fixture can test the arithmetic only.
- if(p.providerMode!=="isolated-test")throw Error("Provider deadline extension not verified");
+ if(p.providerMode!=="isolated-test"&&!controlledReady())throw Error("Provider deadline extension not verified");
  return event(tx,s,key,"pitch_extended",{stageDeadlineAt:next,pitchExtensions:s.pitchExtensions+1});
  }));
 }
