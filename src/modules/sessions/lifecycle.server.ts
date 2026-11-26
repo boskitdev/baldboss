@@ -1,0 +1,97 @@
+import "server-only";
+import {and,eq,asc} from "drizzle-orm";
+import {z} from "zod";
+import {withDatabase} from "@/integrations/database/transaction.server";
+import {sessions,sessionEvents,sessionMessages,proposalRevisions,assessments,contributions,researchFindings,evaluationReports,users} from "@/integrations/database/schema";
+import {proposalSchema,applyAcceptedChanges,runtimeRubricSchema} from "@/modules/evaluation/engine";
+import {normalizeResearch} from "@/integrations/napster/contracts";
+type Db=Parameters<Parameters<typeof withDatabase>[0]>[0];type Tx=Parameters<Parameters<Db["transaction"]>[0]>[0];type Session=typeof sessions.$inferSelect;
+const keySchema=z.string().min(1).max(128);
+const policySchema=z.object({pitchSeconds:z.number().int().positive(),improvementSeconds:z.number().int().positive(),verdictSeconds:z.number().int().positive(),assessmentHardTimeoutSeconds:z.number().int().positive(),pitchExtensionSeconds:z.number().int().positive(),pitchMaxExtensions:z.number().int().min(0).max(3)});
+function snapshot(s:Session){return z.object({rubric:runtimeRubricSchema,meetingPolicy:policySchema,reservationPolicy:z.object({finalizationReserveSeconds:z.number().int().positive()}),providerMode:z.enum(["isolated-test","napster"])}).parse(s.configSnapshot);}
+async function locked(tx:Tx,owner:string,id:string,version:number,key:string){
+ keySchema.parse(key);z.uuid().parse(owner);z.uuid().parse(id);
+ const [u]=await tx.select().from(users).where(eq(users.id,owner)).for("update");if(u?.status!=="active")throw Error("Account unavailable");
+ const [s]=await tx.select().from(sessions).where(and(eq(sessions.id,id),eq(sessions.userId,owner))).for("update");if(!s)throw Error("Session unavailable");
+ const [event]=await tx.select().from(sessionEvents).where(and(eq(sessionEvents.sessionId,id),eq(sessionEvents.idempotencyKey,key)));
+ if(event)throw Error("Operation already applied");
+ if(s.rowVersion!==version||s.status!=="active"||s.expiresAt<=new Date())throw Error("Session unavailable or stale");
+ return s;
+}
+async function event(tx:Tx,s:Session,key:string,type:string,patch:Partial<typeof sessions.$inferInsert>,payload:Record<string,unknown>={}){
+ const now=new Date();await tx.insert(sessionEvents).values({sessionId:s.id,sequence:s.nextTimelineSequence,eventType:type,stage:patch.currentStage??s.currentStage,processingState:patch.processingState??s.processingState,payload,idempotencyKey:key,occurredAt:now});
+ const [r]=await tx.update(sessions).set({...patch,rowVersion:s.rowVersion+1,nextTimelineSequence:s.nextTimelineSequence+1n,updatedAt:now}).where(eq(sessions.id,s.id)).returning();return r;
+}
+function deadline(s:Session,seconds:number){return new Date(Math.min(s.expiresAt.getTime(),Date.now()+seconds*1000));}
+function idle(s:Session,stage:"pitch"|"improvement"|"verdict"){if(s.currentStage!==stage||s.processingState!=="idle")throw Error("Illegal stage transition");}
+export async function activateIsolatedFixture(owner:string,id:string){
+ if(process.env.VERCEL_ENV!=="preview"||process.env.BALDBOSS_PREVIEW_ISOLATED!=="1"||process.env.BALDBOSS_RUN_DB_TESTS!=="1")throw Error("Isolated test required");
+ return withDatabase(db=>db.transaction(async tx=>{const [s]=await tx.select().from(sessions).where(and(eq(sessions.id,id),eq(sessions.userId,owner))).for("update");if(!s||s.status!=="pending"||snapshot(s).providerMode!=="isolated-test")throw Error("Fixture unavailable");return event(tx,s,"fixture-activate","stage_entered",{status:"active",startedAt:new Date(),stageDeadlineAt:deadline(s,snapshot(s).meetingPolicy.pitchSeconds)});}));
+}
+export async function freezePitch(owner:string,id:string,version:number,key:string,proposal:unknown){
+ const content=proposalSchema.parse(proposal);
+ return withDatabase(db=>db.transaction(async tx=>{const s=await locked(tx,owner,id,version,key);idle(s,"pitch");
+ const evidence=await tx.select({id:researchFindings.id}).from(researchFindings).where(eq(researchFindings.sessionId,id));
+ await tx.insert(proposalRevisions).values({sessionId:id,revisionNo:0,kind:"original",content,summary:content.summary,frozenAt:new Date(),timelineCutoff:s.nextTimelineSequence-1n});
+ return event(tx,s,key,"processing_started",{processingState:"initial_assessment",processingDeadlineAt:deadline(s,snapshot(s).meetingPolicy.assessmentHardTimeoutSeconds),contextState:{...s.contextState as object,assessmentEvidenceIds:evidence.map(e=>e.id)}});
+ }));
+}
+export async function enterImprovement(owner:string,id:string,version:number,key:string){
+ return withDatabase(db=>db.transaction(async tx=>{const s=await locked(tx,owner,id,version,key);if(s.currentStage!=="pitch"||s.processingState!=="initial_assessment")throw Error("Illegal stage");
+ const [a]=await tx.select().from(assessments).where(and(eq(assessments.sessionId,id),eq(assessments.phase,"initial")));if(a?.status!=="complete"||!a.finalizedAt)throw Error("Complete initial assessment required");
+ return event(tx,s,key,"stage_entered",{currentStage:"improvement",processingState:"idle",processingDeadlineAt:null,stageDeadlineAt:deadline(s,snapshot(s).meetingPolicy.improvementSeconds)});
+ }));
+}
+export async function proposeChange(owner:string,id:string,version:number,key:string,input:unknown){
+ const v=z.object({fieldKey:z.string().regex(/^[a-zA-Z0-9_-]{1,100}$/),beforeValue:z.string().max(16000).nullable(),afterValue:z.string().min(1).max(16000),origin:z.enum(["user","boss","collaborative","research"]),kind:z.enum(["revision","late_clarification","research_correction"]),rubricItemIds:z.array(z.uuid()).max(100)}).strict().parse(input);
+ return withDatabase(db=>db.transaction(async tx=>{const s=await locked(tx,owner,id,version,key);idle(s,"improvement");
+ if(v.rubricItemIds.some(i=>!snapshot(s).rubric.items.some(r=>r.id===i)))throw Error("Foreign rubric item");
+ const [c]=await tx.insert(contributions).values({sessionId:id,fieldKey:v.fieldKey,beforeValue:v.beforeValue,afterValue:v.afterValue,origin:v.origin,kind:v.kind,affectedRubricItemIds:v.rubricItemIds,initiatedBy:v.origin==="user"?"user":"boss",idempotencyKey:key}).returning();
+ const updated=await event(tx,s,key,"contribution_proposed",{}, {contributionId:c.id});return {contribution:c,session:updated};
+ }));
+}
+// Called only by authenticated user action, never from a provider-relayed tool.
+export async function resolveUserChange(owner:string,id:string,version:number,key:string,contributionId:string,decision:"accepted"|"rejected"){
+ z.uuid().parse(contributionId);z.enum(["accepted","rejected"]).parse(decision);
+ return withDatabase(db=>db.transaction(async tx=>{const s=await locked(tx,owner,id,version,key);idle(s,"improvement");
+ const [c]=await tx.update(contributions).set({status:decision,resolvedAt:new Date()}).where(and(eq(contributions.id,contributionId),eq(contributions.sessionId,id),eq(contributions.status,"proposed"))).returning();if(!c)throw Error("Contribution unavailable");
+ return event(tx,s,key,"contribution_"+decision,{}, {contributionId:c.id,confirmedBy:"user"});
+ }));
+}
+export async function freezeRevision(owner:string,id:string,version:number,key:string){
+ return withDatabase(db=>db.transaction(async tx=>{const s=await locked(tx,owner,id,version,key);idle(s,"improvement");
+ const [original]=await tx.select().from(proposalRevisions).where(and(eq(proposalRevisions.sessionId,id),eq(proposalRevisions.revisionNo,0)));if(!original)throw Error("Original unavailable");
+ const accepted=await tx.select().from(contributions).where(and(eq(contributions.sessionId,id),eq(contributions.status,"accepted"))).orderBy(asc(contributions.resolvedAt),asc(contributions.id));
+ const content=applyAcceptedChanges(proposalSchema.parse(original.content),accepted);
+ const [r]=await tx.insert(proposalRevisions).values({sessionId:id,revisionNo:1,kind:"revised",content,summary:content.summary,frozenAt:new Date(),timelineCutoff:s.nextTimelineSequence-1n}).returning();
+ for(const c of accepted)await tx.update(contributions).set({appliedRevisionId:r.id}).where(eq(contributions.id,c.id));
+ const evidence=await tx.select({id:researchFindings.id}).from(researchFindings).where(eq(researchFindings.sessionId,id));
+ return event(tx,s,key,"processing_started",{processingState:"final_assessment",processingDeadlineAt:deadline(s,snapshot(s).meetingPolicy.assessmentHardTimeoutSeconds),contextState:{...s.contextState as object,assessmentEvidenceIds:evidence.map(e=>e.id)}});
+ }));
+}
+export async function recordResearch(owner:string,id:string,version:number,key:string,input:unknown){
+ const v=normalizeResearch(input);
+ return withDatabase(db=>db.transaction(async tx=>{const s=await locked(tx,owner,id,version,key);if(s.processingState!=="idle"||s.currentStage==="verdict")throw Error("Research not allowed");
+ const [r]=await tx.insert(researchFindings).values({sessionId:id,stage:s.currentStage,claim:v.claim,summary:v.summary,sourceUrl:v.sourceUrl,sourceTitle:v.sourceTitle,retrievedAt:v.retrievedAt?new Date(v.retrievedAt):null,providerReference:v.providerReference,verificationStatus:v.verificationStatus,idempotencyKey:key}).returning();
+ return event(tx,s,key,"research_completed",{}, {findingId:r.id});
+ }));
+}
+// This internal function requires a trusted, already verified origin stage and connection binding. No HTTP tool endpoint exposes it.
+export async function appendFinalTranscript(owner:string,id:string,version:number,key:string,originConnectionId:string,input:unknown){
+ const v=z.object({speaker:z.enum(["user","boss"]),stage:z.enum(["pitch","improvement","verdict"]),content:z.string().min(1).max(16000),providerEventId:z.string().min(1).max(200),interrupted:z.boolean(),lateArrival:z.boolean()}).strict().parse(input);
+ return withDatabase(db=>db.transaction(async tx=>{const s=await locked(tx,owner,id,version,key);if(!s.providerConnectionId||s.providerConnectionId!==originConnectionId)throw Error("Untrusted provider binding");
+ const [prior]=await tx.select().from(sessionMessages).where(and(eq(sessionMessages.sessionId,id),eq(sessionMessages.providerEventId,v.providerEventId)));if(prior)throw Error("Duplicate event");
+ const [priorEvent]=await tx.select().from(sessionEvents).where(and(eq(sessionEvents.sessionId,id),eq(sessionEvents.providerEventId,v.providerEventId)));if(priorEvent)throw Error("Duplicate event");
+ if(v.stage!==s.currentStage&&!v.lateArrival)throw Error("Unverified stage");
+ await tx.insert(sessionMessages).values({...v,sessionId:id,sequence:s.nextTimelineSequence});
+ const [updated]=await tx.update(sessions).set({nextTimelineSequence:s.nextTimelineSequence+1n,rowVersion:s.rowVersion+1}).where(eq(sessions.id,id)).returning();return updated;
+ }));
+}
+export async function enterVerdict(owner:string,id:string,version:number,key:string){
+ return withDatabase(db=>db.transaction(async tx=>{const s=await locked(tx,owner,id,version,key);
+ if(s.currentStage!=="improvement"||s.processingState!=="final_assessment")throw Error("Illegal stage");
+ const [report]=await tx.select().from(evaluationReports).where(eq(evaluationReports.sessionId,id));if(!report)throw Error("Report must be finalized");
+ return event(tx,s,key,"stage_entered",{currentStage:"verdict",processingState:"idle",processingDeadlineAt:null,stageDeadlineAt:deadline(s,snapshot(s).meetingPolicy.verdictSeconds)});
+ }));
+}
+export async function markEnding(owner:string,id:string,version:number,key:string){return withDatabase(db=>db.transaction(async tx=>{const s=await locked(tx,owner,id,version,key);return event(tx,s,key,"session_ending",{status:"ending",processingState:"finalizing",terminationReason:"user_requested"});}));}
