@@ -37,10 +37,10 @@ export async function runStageWatchdog(job:DeadlineJob){
    else if((s.processingDeadlineAt?.getTime()??Infinity)<=now){await endControlledSession(s.id,"final_assessment_incomplete",undefined,undefined,job);return;}
   }else if(s.processingState==="idle"&&s.currentStage==="pitch"&&s.stageDeadlineAt&&s.stageDeadlineAt.getTime()<=now){
    if(now>=reserveAt||!s.providerConnectionId){await endControlledSession(s.id,"pitch_deadline_no_reserve",undefined,undefined,job);return;}
-   const context=s.contextState as {pitchCandidate?:unknown};
+   const context=s.contextState as {pitchCandidate?:unknown;extensionDecision?:unknown};
    // Never copy private transcript turns into a shareable proposal/report. Use a structured candidate captured before the boundary, or the user brief.
    const proposal=proposalSchema.safeParse(context.pitchCandidate??{summary:s.initialBrief??"",fields:{}});
-   if(!proposal.success){await beginPitchCapture(s.userId,s.id,s.rowVersion,key);console.info("BALDBOSS_PITCH_CAPTURE_STARTED",JSON.stringify({sessionId:s.id}));return;}
+   if(context.extensionDecision||!proposal.success){await beginPitchCapture(s.userId,s.id,s.rowVersion,key);console.info("BALDBOSS_PITCH_CAPTURE_STARTED",JSON.stringify({sessionId:s.id}));return;}
    const observed=await getNapsterReadClient().getSession(s.providerConnectionId);
    if(observed.status!=="started"||observed.tags?.baldbossSession!==s.id||!observed.startedAt)throw Error("Pitch history binding unresolved");
    await freezePitch(s.userId,s.id,s.rowVersion,key,proposal.data);

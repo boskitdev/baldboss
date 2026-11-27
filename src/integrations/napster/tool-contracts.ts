@@ -12,7 +12,7 @@ export const toolRegistry={
  request_stage_transition:stageTransitionSchema,
  request_stage_extension:z.object({reason:text}).strict(),
  submit_assessment:assessmentSchema,
- propose_change:z.object({fieldKey:z.string().min(1).max(100),before:text,after:text,rubricItemIds:ids}).strict(),
+ propose_change:z.object({fieldKey:z.string().min(1).max(100),before:text.nullable(),after:text,rubricItemIds:ids}).strict(),
  resolve_change:z.object({contributionId:z.uuid(),decision:z.enum(["accepted","rejected"])}).strict(),
  finalize_review:noArgs,focus_review_panel:z.object({rubricItemId:z.uuid()}).strict()
 } as const;

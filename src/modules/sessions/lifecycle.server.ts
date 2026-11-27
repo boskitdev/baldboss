@@ -4,6 +4,7 @@ import {z} from "zod";
 import {withDatabase} from "@/integrations/database/transaction.server";
 import {sessions,sessionEvents,sessionMessages,proposalRevisions,assessments,contributions,researchFindings,evaluationReports,users,appConfig} from "@/integrations/database/schema";
 import {proposalSchema,applyAcceptedChanges,runtimeRubricSchema} from "@/modules/evaluation/engine";
+import {planExtensionDecision,type ExtensionDecision} from "./compact-policy";
 import {activeLimit} from "./meeting-clock";
 import {isSmoke,supervisedAccess,supervisedSnapshotAllowed} from "./controlled-policy";
 import {stageBoundaryJob} from "@/integrations/scheduler/qstash";
@@ -11,7 +12,7 @@ import {publishAccounted,recoverStagePublication} from "@/integrations/scheduler
 import {normalizeResearch} from "@/integrations/napster/contracts";
 type Db=Parameters<Parameters<typeof withDatabase>[0]>[0];type Tx=Parameters<Parameters<Db["transaction"]>[0]>[0];type Session=typeof sessions.$inferSelect;
 const keySchema=z.string().min(1).max(128);
-const policySchema=z.object({pitchSeconds:z.number().int().positive(),improvementSeconds:z.number().int().positive(),verdictSeconds:z.number().int().positive(),assessmentHardTimeoutSeconds:z.number().int().positive(),pitchExtensionSeconds:z.number().int().positive(),pitchMaxExtensions:z.number().int().min(0).max(3)});
+const policySchema=z.object({pitchSeconds:z.number().int().positive(),improvementSeconds:z.number().int().positive(),verdictSeconds:z.number().int().positive(),assessmentHardTimeoutSeconds:z.number().int().positive(),pitchExtensionSeconds:z.number().int().positive(),pitchMaxExtensions:z.number().int().min(0).max(3),pitchWarningSeconds:z.number().int().positive()});
 function snapshot(s:Session){return z.object({rubric:runtimeRubricSchema,meetingPolicy:policySchema,reservationPolicy:z.object({finalizationReserveSeconds:z.number().int().positive()}),providerMode:z.enum(["isolated-test","napster"])}).parse(s.configSnapshot);}
 async function locked(tx:Tx,owner:string,id:string,version:number,key:string){
  keySchema.parse(key);z.uuid().parse(owner);z.uuid().parse(id);
@@ -50,7 +51,7 @@ export async function freezePitch(owner:string,id:string,version:number,key:stri
  const result=await withDatabase(db=>db.transaction(async tx=>{const s=await locked(tx,owner,id,version,key);if(isSmoke(s.configSnapshot))throw Error("Smoke test does not start evaluation");const capture=s.currentStage==="pitch"&&s.processingState==="initial_assessment"&&(s.contextState as {pitchCapturePending?:boolean}).pitchCapturePending===true;if(!capture)idle(s,"pitch");else if(!s.processingDeadlineAt||s.processingDeadlineAt<=new Date()||Date.parse((s.contextState as {pitchCaptureDeadlineAt?:string}).pitchCaptureDeadlineAt??s.processingDeadlineAt.toISOString())<=Date.now())throw Error("Proposal capture expired");
  const evidence=await tx.select({id:researchFindings.id}).from(researchFindings).where(eq(researchFindings.sessionId,id));
  await tx.insert(proposalRevisions).values({sessionId:id,revisionNo:0,kind:"original",content,summary:content.summary,frozenAt:new Date(),timelineCutoff:s.nextTimelineSequence-1n});
- return event(tx,s,key,capture?"proposal_frozen":"processing_started",{processingState:"initial_assessment",processingDeadlineAt:capture?s.processingDeadlineAt:deadline(s,snapshot(s).meetingPolicy.assessmentHardTimeoutSeconds),contextState:{...s.contextState as object,pitchCapturePending:false,assessmentEvidenceIds:evidence.map(e=>e.id)}},{source:capture?"captured_proposal":"confirmed_or_deadline_candidate"});
+ return event(tx,s,key,capture?"proposal_frozen":"processing_started",{processingState:"initial_assessment",processingDeadlineAt:capture?s.processingDeadlineAt:deadline(s,snapshot(s).meetingPolicy.assessmentHardTimeoutSeconds),contextState:{...s.contextState as object,pitchCapturePending:false,extensionDecision:null,assessmentEvidenceIds:evidence.map(e=>e.id)}},{source:capture?"captured_proposal":"confirmed_or_deadline_candidate"});
  }));
  return protectStage(result,owner);
 }
@@ -128,15 +129,20 @@ export async function updateContext(owner:string,id:string,version:number,key:st
  }));
 }
 // User-only extension inside an already reserved absolute deadline. No extra spend authorization.
-export async function extendPitch(owner:string,id:string,version:number,key:string){
+export async function offerPitchExtension(owner:string,id:string,version:number,key:string){
+ const result=await withDatabase(db=>db.transaction(async tx=>{const s=await locked(tx,owner,id,version,key);idle(s,"pitch");withinStage(s);if(isSmoke(s.configSnapshot))throw Error("Smoke test cannot extend");const p=snapshot(s),ctx=s.contextState as {live?:{generation?:string};extensionDecision?:ExtensionDecision};if(ctx.extensionDecision&&Date.parse(ctx.extensionDecision.decisionDeadline)>Date.now())return s;if(!ctx.live?.generation&&p.providerMode==="napster")throw Error("Missing generation");
+ const plan=planExtensionDecision({now:Date.now(),stageDeadline:s.stageDeadlineAt!.getTime(),activeDeadline:activeLimit(s).getTime(),extensions:s.pitchExtensions,maxExtensions:p.meetingPolicy.pitchMaxExtensions,extensionSeconds:p.meetingPolicy.pitchExtensionSeconds,warningSeconds:p.meetingPolicy.pitchWarningSeconds,reserveSeconds:p.reservationPolicy.finalizationReserveSeconds+20+Math.min(p.meetingPolicy.assessmentHardTimeoutSeconds,15)*2});if(!plan)throw Error("Extension unavailable");const decision:ExtensionDecision={id:key,generation:ctx.live?.generation??"fixture",originalDeadline:s.stageDeadlineAt!.toISOString(),decisionDeadline:new Date(plan.decisionDeadline).toISOString(),nextDeadline:new Date(plan.nextDeadline).toISOString(),extensionSeconds:p.meetingPolicy.pitchExtensionSeconds};return event(tx,s,key,"pitch_extension_offered",{stageDeadlineAt:new Date(plan.decisionDeadline),contextState:{...s.contextState as object,extensionDecision:decision}},{decisionId:decision.id});}));return protectStage(result,owner);
+}
+export async function extendPitch(owner:string,id:string,version:number,key:string,decisionId?:string){
  const result=await withDatabase(db=>db.transaction(async tx=>{const s=await locked(tx,owner,id,version,key);idle(s,"pitch");withinStage(s);const p=snapshot(s);
  if(s.pitchExtensions>=p.meetingPolicy.pitchMaxExtensions||!s.stageDeadlineAt)throw Error("Extension limit");
- const next=new Date(s.stageDeadlineAt.getTime()+p.meetingPolicy.pitchExtensionSeconds*1000);
+ const ctx=s.contextState as {extensionDecision?:ExtensionDecision;live?:{generation?:string}};const decision=ctx.extensionDecision;if(p.providerMode==="napster"&&(!decision||decision.id!==decisionId||decision.generation!==ctx.live?.generation||Date.parse(decision.decisionDeadline)<=Date.now()))throw Error("Explicit current extension decision required");
+ const next=decision?new Date(decision.nextDeadline):new Date(s.stageDeadlineAt.getTime()+p.meetingPolicy.pitchExtensionSeconds*1000);
  if(next.getTime()+p.reservationPolicy.finalizationReserveSeconds*1000>activeLimit(s).getTime())throw Error("Insufficient finalization reserve");
  // Actual provider lifetime extension is unavailable until verified. Fixture can test the arithmetic only.
  if(isSmoke(s.configSnapshot))throw Error("Smoke test cannot extend");
  if(p.providerMode!=="isolated-test"){const [g]=await tx.select().from(appConfig).where(eq(appConfig.id,"global"));const [u]=await tx.select().from(users).where(eq(users.id,owner));if(!u||!supervisedAccess(g?.usagePolicy,u.clerkUserId,s.bossId,process.env.BALDBOSS_TEST_CLERK_IDS)||!supervisedSnapshotAllowed(s.configSnapshot,g?.usagePolicy,u.clerkUserId,s.bossId,process.env.BALDBOSS_TEST_CLERK_IDS))throw Error("Provider deadline extension not authorized");}
- return event(tx,s,key,"pitch_extended",{stageDeadlineAt:next,pitchExtensions:s.pitchExtensions+1});
+ return event(tx,s,key,"pitch_extended",{stageDeadlineAt:next,pitchExtensions:s.pitchExtensions+1,contextState:{...s.contextState as object,extensionDecision:null}});
  }));
  return protectStage(result,owner);
 }
@@ -154,6 +160,6 @@ export async function beginPitchCapture(owner:string,id:string,version:number,ke
  const result=await withDatabase(db=>db.transaction(async tx=>{const s=await locked(tx,owner,id,version,key);idle(s,"pitch");if(isSmoke(s.configSnapshot))throw Error("Smoke test does not start evaluation");
  const until=deadline(s,snapshot(s).meetingPolicy.assessmentHardTimeoutSeconds,true);
  if(until.getTime()-Date.now()<3000)throw Error("No safe assessment reserve");
- return event(tx,s,key,"processing_started",{processingState:"initial_assessment",processingDeadlineAt:until,contextState:{...s.contextState as object,pitchCapturePending:true,pitchCaptureDeadlineAt:new Date(Math.max(Date.now()+1000,until.getTime()-Math.min(10000,Math.floor((until.getTime()-Date.now())/2)))).toISOString(),pitchCaptureBoundaryAt:new Date(Math.min(Date.now(),s.stageDeadlineAt?.getTime()??Date.now())).toISOString()}},{source:"pitch_capture"});
+ return event(tx,s,key,"processing_started",{processingState:"initial_assessment",processingDeadlineAt:until,contextState:{...s.contextState as object,pitchCapturePending:true,extensionDecision:null,pitchCaptureDeadlineAt:new Date(Math.max(Date.now()+1000,until.getTime()-Math.min(10000,Math.floor((until.getTime()-Date.now())/2)))).toISOString(),pitchCaptureBoundaryAt:new Date(Math.min(Date.now(),s.stageDeadlineAt?.getTime()??Date.now())).toISOString()}},{source:"pitch_capture"});
  }));return protectStage(result,owner);
 }
