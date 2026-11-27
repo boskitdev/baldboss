@@ -1,8 +1,9 @@
 import "server-only";
 import {headers} from "next/headers";
-import {intendedStagingRequest,stagingDeployment} from "./execution-policy";
+import {ActivationError} from "./activation-error";
+import {intendedStagingRequest,stagingDeployment,stagingConfigurationIssue} from "./execution-policy";
 export async function stagingRequest(){const h=await headers();return intendedStagingRequest(h.get("host"),h.get("origin"));}
-export async function assertStagingRequest(){if(!await stagingRequest())throw Error("Restricted staging origin required");}
+export async function assertStagingRequest(){const issue=stagingConfigurationIssue();if(issue)throw new ActivationError(issue);if(!await stagingRequest())throw new ActivationError("STAGING_REQUEST_ORIGIN");}
 export function callbackEnvironmentAllowed(request:Request){
  // Existing production cleanup remains possible; no new production admissions are authorized by this candidate.
  if(process.env.VERCEL_ENV==="production")return true;

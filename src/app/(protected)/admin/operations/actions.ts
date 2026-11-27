@@ -1,4 +1,5 @@
 "use server";
+import {activationDiagnostic} from "@/modules/sessions/activation-error";
 import {assertStagingRequest} from "@/modules/sessions/execution-request.server";
 import {requireUser} from "@/common/server/auth";
 import {grantQuota,setAccountStatus,terminateAsAdmin,activateKillSwitch,saveGlobalSettings,enableControlledAdmission,recordSchedulerBaseline,recordSchedulerRollover} from "@/modules/admin/operations.server";
@@ -19,4 +20,4 @@ export async function operationAction(_:OperationState,form:FormData):Promise<Op
  else if(operation==="enable-controlled")await enableControlledAdmission(u.id,{mode:form.get("mode"),bossId:form.get("bossId"),clerkId:form.get("clerkId"),acceptSmoke:form.get("acceptSmoke")==="on"});
  else if(operation==="settings"){await saveGlobalSettings(u.id,JSON.parse(z.string().max(10000).parse(form.get("configuration"))));}
  revalidatePath("/admin","layout");return {success};
- }catch{return {error:"Operation rejected. Verify permission, configuration and session state."};}}
+ }catch(error){if(form.get("operation")==="enable-controlled"){const diagnostic=activationDiagnostic(error);console.warn("BALDBOSS_ACTIVATION_REJECTED",JSON.stringify(diagnostic));return {error:"Activation rejected: "+diagnostic.code+(diagnostic.statuses?" (HTTP "+diagnostic.statuses.join(", ")+")":"")+". No new connection authorized."};}return {error:"Operation rejected. Verify permission, configuration and session state."};}}
