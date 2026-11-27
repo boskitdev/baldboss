@@ -9,7 +9,7 @@ import {getDatabase} from "../../src/integrations/database/client.server";
 import {users,usageLedger,bosses,sessions,assessments,evaluationReports,proposalRevisions,appConfig,reportShares,sessionMessages,sessionEvents} from "../../src/integrations/database/schema";
 import {saveCriterion,publishCriterion,saveRubric,publishRubric,saveBoss,changeBossStatus} from "../../src/modules/admin/studio.server";
 import {admitSession,reserveIsolatedFixture,settleIsolatedFixture} from "../../src/modules/sessions/admission.server";
-import {activateIsolatedFixture,freezePitch,enterImprovement,proposeChange,resolveUserChange,freezeRevision,recordResearch,extendPitch,enterVerdict,markEnding,appendFinalTranscript} from "../../src/modules/sessions/lifecycle.server";
+import {activateIsolatedFixture,freezePitch,beginPitchCapture,enterImprovement,proposeChange,resolveUserChange,freezeRevision,recordResearch,extendPitch,enterVerdict,markEnding,appendFinalTranscript} from "../../src/modules/sessions/lifecycle.server";
 import {executeBoundTool} from "../../src/modules/sessions/tools.server";
 import {persistAssessment} from "../../src/modules/evaluation/persistence.server";
 import {ownerReport,sharedReport,createReportShare,listReportShares,revokeReportShare} from "../../src/modules/reports/access.server";
@@ -119,11 +119,15 @@ it.skipIf(!isolated)("isolated real Neon studio -> reservation -> pitch -> asses
  expect(await activateKillSwitch(admin.id)).toMatchObject({total:0,resolved:0});
  // Server deadline advancement and closed-history import on real isolated Neon, provider/scheduler mocked.
  const now=Math.floor(Date.now()/1000),watchGen=randomUUID(),watchDeadline=now+180,watchConnection="fixture-watchdog-"+tag;
- const [watch]=await db.insert(sessions).values({userId:other.id,bossId:alt.id,rubricVersionId:next.versionId,admissionKey:randomUUID(),budgetPool:"reserve",status:"active",providerConnectionId:watchConnection,providerSessionId:watchConnection,initialBrief:"Verified fixture brief",configSnapshot:{...second.configSnapshot as object,providerMode:"napster"},startedAt:new Date((now-30)*1000),stageDeadlineAt:new Date((now-1)*1000),expiresAt:new Date(watchDeadline*1000),contextState:{live:{generation:watchGen,deadline:watchDeadline,phase:"bound"}}}).returning();
+ const [watch]=await db.insert(sessions).values({userId:other.id,bossId:alt.id,rubricVersionId:next.versionId,admissionKey:randomUUID(),budgetPool:"reserve",status:"active",providerConnectionId:watchConnection,providerSessionId:watchConnection,initialBrief:null,configSnapshot:{...second.configSnapshot as object,providerMode:"napster"},startedAt:new Date((now-30)*1000),stageDeadlineAt:new Date((now-1)*1000),expiresAt:new Date(watchDeadline*1000),contextState:{live:{generation:watchGen,deadline:watchDeadline,phase:"bound"}}}).returning();
  const job={sessionId:watch.id,generation:watchGen,deadline:watchDeadline,tickAt:now-1};
  observed.set(watchConnection,{id:watchConnection,status:"started",tags:{baldbossSession:watch.id},startedAt:now-30});
  await runStageWatchdog({...job,generation:randomUUID()});expect((await db.select().from(sessions).where(eq(sessions.id,watch.id)))[0].processingState).toBe("idle");
  await runStageWatchdog(job);await runStageWatchdog(job);
+ const [capture]=await db.select().from(sessions).where(eq(sessions.id,watch.id));expect(capture.status).toBe("active");expect(capture.processingState).toBe("initial_assessment");expect(capture.contextState).toMatchObject({pitchCapturePending:true});expect(capture.processingDeadlineAt).not.toBeNull();
+ expect(await db.select().from(proposalRevisions).where(eq(proposalRevisions.sessionId,watch.id))).toHaveLength(0);
+ await endControlledSession(watch.id,"stage_schedule_failed",undefined,undefined,job);expect((await db.select().from(sessions).where(eq(sessions.id,watch.id)))[0].status).toBe("active");
+ const captured=await freezePitch(other.id,watch.id,capture.rowVersion,"confirmed-voice-capture",{summary:"Verified fixture brief",fields:{}});expect(captured.processingDeadlineAt?.getTime()).toBe(capture.processingDeadlineAt?.getTime());expect(captured.contextState).toMatchObject({pitchCapturePending:false});
  const frozen=(await db.select().from(proposalRevisions).where(eq(proposalRevisions.sessionId,watch.id)));expect(frozen).toHaveLength(1);expect(frozen[0].content).toEqual({summary:"Verified fixture brief",fields:{}});
  await db.update(sessions).set({processingDeadlineAt:new Date((now-1)*1000)}).where(eq(sessions.id,watch.id));
  observed.set(watchConnection,{id:watchConnection,status:"closed",tags:{baldbossSession:watch.id},startedAt:now-30,closedAt:now,cost:0,conversation:{items:[{role:"user",text:"Private spoken fixture",timestamp:now-29},{role:"agent",text:"Private reply fixture",timestamp:now-28}]}});

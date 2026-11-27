@@ -29,7 +29,7 @@ export async function reportMeetingDiagnostic(id:string,connectionId:string,inpu
  console.info("BALDBOSS_BROWSER_DIAGNOSTIC",JSON.stringify({sessionId:id,source:"browser_observation",...payload}));
 }
 
-export async function finishSpokenPitch(id:string,version:number,key:string){const u=await requireUser();await assertStagingRequest();const s=await requireSessionOwner(z.uuid().parse(id));const candidate=(s.contextState as {pitchCandidate?:unknown}).pitchCandidate;if(candidate)await freezePitch(u.id,s.id,version,key,candidate);else await beginPitchCapture(u.id,s.id,version,key);}
+export async function finishSpokenPitch(id:string,version:number,key:string){const u=await requireUser();await assertStagingRequest();await beginPitchCapture(u.id,z.uuid().parse(id),version,key);}
 export async function meetingForegroundState(id:string){await assertStagingRequest();const s=await requireSessionOwner(z.uuid().parse(id));const limit=s.status==="pending"?((s.contextState as {meetingTiming?:{setupDeadlineAt?:string}}).meetingTiming?.setupDeadlineAt??s.expiresAt.toISOString()):((s.contextState as {meetingTiming?:{activeDeadlineAt?:string}}).meetingTiming?.activeDeadlineAt??s.expiresAt.toISOString());return {valid:["pending","active"].includes(s.status)&&Date.parse(limit)>Date.now()&&!s.reconciledAt,status:s.status};}
 
 export async function reconcileInterruptedMeeting(id:string,connectionId:string){await assertStagingRequest();const s=await requireSessionOwner(z.uuid().parse(id));if(s.budgetPool!=="reserve"||s.providerConnectionId!==connectionId||!["pending","active","disconnected","ending"].includes(s.status))return {resolved:!!s.reconciledAt};const result=await endControlledSession(s.id,"sdk_destroyed",s.userId);return result;}
