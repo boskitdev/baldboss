@@ -1,6 +1,9 @@
 import {describe,it,expect,vi} from "vitest";
+import {toolRegistry} from "@/integrations/napster/tool-contracts";
+import {normalizeProviderArguments} from "@/integrations/napster/tool-auth";
 import {createMicOwnership,createOpeningOperation,createPhaseDispatch,isScoring,isSubstantivePitch} from "@/modules/sessions/voice-orchestration";
 describe("meeting voice orchestration",()=>{
+ it("accepts JSON-string flat capture arguments and canonicalizes without discarding fields",()=>{const args=normalizeProviderArguments("request_stage_transition",JSON.stringify({reason:"finished",proposalSummary:"App for ingredients",proposalFields:[{key:"payer",value:"household"}]}));expect(toolRegistry.request_stage_transition.parse(args)).toEqual({reason:"finished",proposal:{summary:"App for ingredients",fields:{payer:"household"}}});expect(toolRegistry.request_stage_transition.safeParse({reason:"finished",proposalSummary:"App",proposalFields:[{key:"constructor",value:"bad"}]}).success).toBe(false);});
  it("does not pause mic during capture or ordinary turns",()=>{expect(isScoring("initial_assessment",true)).toBe(false);expect(isScoring("idle",false)).toBe(false);expect(isScoring("initial_assessment",false)).toBe(true);});
  it("restores user intent after actual scoring",()=>{let muted=false;const mic={mediaState:()=>({muted}),mute:()=>{muted=true},unmute:()=>{muted=false}},m=createMicOwnership(()=>{});m.reconcile(mic,false,0);m.reconcile(mic,true,1);expect(muted).toBe(true);m.reconcile(mic,false,2);expect(muted).toBe(false);m.toggle(mic,3);m.reconcile(mic,true,4);m.reconcile(mic,false,5);expect(muted).toBe(true);});
  it("observes actual SDK state when command fails",()=>{const m=createMicOwnership(()=>{}),mic={mediaState:()=>({muted:false}),mute:vi.fn(),unmute:vi.fn()};m.reconcile(mic,false,0);m.toggle(mic,1);expect(m.reconcile(mic,false,2)).toBe(false);expect(m.state().actual).toBe(false);});
