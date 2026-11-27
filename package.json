@@ -23,7 +23,7 @@
     "foundation:verify:preview": "node scripts/verify-foundation-preview.mjs",
     "check:exposure": "node scripts/check-exposure.mjs",
     "ops:verify": "node scripts/verify-operational.mjs",
-    "prebuild": "if [ \"$VERCEL_ENV\" = preview ] && [ \"$BALDBOSS_PREVIEW_ISOLATED\" = 1 ] && [ \"$VERCEL_GIT_COMMIT_REF\" = live-hardening ]; then node scripts/verify-qstash-delivery.mjs; fi"
+    "ops:delivery:readback": "node scripts/verify-qstash-delivery.mjs"
   },
   "engines": {
     "node": ">=22"
