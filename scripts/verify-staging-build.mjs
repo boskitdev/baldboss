@@ -1,5 +1,4 @@
 // Pre-deploy read-only checks, using the deployment's existing injected credentials.
-import {randomUUID} from "node:crypto";
 import {neon} from "@neondatabase/serverless";
 import {spawnSync} from "node:child_process";
 const e=process.env;
@@ -11,15 +10,12 @@ const [g]=await sql`SELECT live_enabled,reserve_reserved_microusd,usage_policy->
 if(!g||g.live_enabled||g.controlled==="true"||g.locked!=="true"||g.unresolved!==0||String(g.reserve_reserved_microusd)!=="0")throw Error("Staging must be disabled, handed off and settled before build tests");
 const required=["NAPSTER_API","QSTASH_TOKEN","QSTASH_CURRENT_SIGNING_KEY","QSTASH_NEXT_SIGNING_KEY","BALDBOSS_TOOL_CALLBACK_SECRET","BALDBOSS_CALLBACK_AUTOMATION_SECRET","BALDBOSS_TEST_CLERK_IDS","ADMIN_USER_IDS"];
 if(required.some(k=>!e[k]))throw Error("Required staging credentials absent");
-const admins=await sql`SELECT clerk_user_id FROM users WHERE role='admin' AND status='active'`;
+const activeUsers=await sql`SELECT clerk_user_id FROM users WHERE status='active'`;
 const approved=(e.BALDBOSS_TEST_CLERK_IDS??"").split(",").map(x=>x.trim()).filter(Boolean);
-console.log("BALDBOSS_ACTIVATION_CONFIG "+JSON.stringify({approvedActiveAdmin:admins.some(u=>approved.includes(u.clerk_user_id)),legacyBypassLengthCheck:e.BALDBOSS_CALLBACK_AUTOMATION_SECRET.length===32,toolSecretFormat:e.BALDBOSS_TOOL_CALLBACK_SECRET.length>=32&&e.BALDBOSS_TOOL_CALLBACK_SECRET.length<=512,fixtureFlagAbsent:e.BALDBOSS_RUN_DB_TESTS!=="1",deploymentHostFormat:/^baldboss-[a-z0-9]+-boskit\.vercel\.app$/.test(e.VERCEL_URL??"")}));
- // Probe previous immutable staging runtime, not the candidate under construction. No sessions or publishes.
- const priorOrigin="https://baldboss-git-live-hardening-boskit.vercel.app";
- const payload=JSON.stringify({item_id:"staging-preflight",call_id:"staging-preflight",name:"get_session_state",arguments:{},metadata:{tags:{baldbossSession:randomUUID()}}});
- const probe=async(path,body,headers)=>{try{const r=await fetch(priorOrigin+path,{method:"POST",body,headers:{"Content-Type":"application/json","x-vercel-protection-bypass":e.BALDBOSS_CALLBACK_AUTOMATION_SECRET,...headers},redirect:"manual",signal:AbortSignal.timeout(10000)});return r.status;}catch{return 0;}};
- const statuses=await Promise.all([probe("/api/internal/provider-tool",payload,{"x-baldboss-tool-secret":"invalid"}),probe("/api/internal/provider-tool",payload,{"x-baldboss-tool-secret":e.BALDBOSS_TOOL_CALLBACK_SECRET}),probe("/api/internal/deadline","{}",{"Upstash-Signature":"invalid"})]);
- console.log("BALDBOSS_PREVIOUS_CALLBACK_PROBE "+JSON.stringify({statuses,expected:[401,409,401]}));
+const approvedActiveIdentity=activeUsers.some(u=>approved.includes(u.clerk_user_id));
+if(!approvedActiveIdentity)throw Error("No active staging user matches the explicit test allowlist");
+if(!/^baldboss-[a-z0-9]+-boskit\.vercel\.app$/.test(e.VERCEL_URL??"")||e.BALDBOSS_RUN_DB_TESTS==="1")throw Error("Invalid staging deployment identity");
+console.log("BALDBOSS_ACTIVATION_CONFIG "+JSON.stringify({approvedActiveIdentity,toolSecretFormat:e.BALDBOSS_TOOL_CALLBACK_SECRET.length>=32&&e.BALDBOSS_TOOL_CALLBACK_SECRET.length<=512}));
 console.log("BALDBOSS_STAGE_PREFLIGHT "+JSON.stringify({isolatedDatabase:true,exclusiveBudgetHandoff:true,credentialsPresent:true,admissionDisabled:true}));
 const api=async(path)=>{const response=await fetch("https://napster-api.napster.com"+path,{headers:{"X-Api-Key":e.NAPSTER_API,Accept:"application/json"},redirect:"error",signal:AbortSignal.timeout(12000)});if(!response.ok)throw Error("Provider preflight HTTP "+response.status);return response.json();};
 let inventory=0;let cleared=false;
