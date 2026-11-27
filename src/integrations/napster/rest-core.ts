@@ -7,9 +7,9 @@ export class NapsterError extends Error {
 }
 export function createNapsterReadClient(key:string,transport:typeof fetch=fetch){
  if(!key.trim())throw new NapsterError("configuration");
- async function request(path:string,method:"GET"|"DELETE"|"POST"|"PATCH"|"PUT"="GET",body?:unknown){
+ async function request(path:string,method:"GET"|"DELETE"|"POST"|"PATCH"|"PUT"="GET",body?:unknown,timeoutMs=12000){
   let response:Response;
-  try{response=await transport(origin+path,{method,headers:{"X-Api-Key":key,"Accept":"application/json",...(body===undefined?{}:{"Content-Type":"application/json"})},body:body===undefined?undefined:JSON.stringify(body),redirect:"error",cache:"no-store",signal:AbortSignal.timeout(12000)});}
+  try{response=await transport(origin+path,{method,headers:{"X-Api-Key":key,"Accept":"application/json",...(body===undefined?{}:{"Content-Type":"application/json"})},body:body===undefined?undefined:JSON.stringify(body),redirect:"error",cache:"no-store",signal:AbortSignal.timeout(timeoutMs)});}
   catch(e){throw new NapsterError(e instanceof Error&&(e.name==="TimeoutError"||e.name==="AbortError")?"timeout":"transport");}
   if(!response.ok){const raw=response.headers.get("retry-after");const n=raw===null?NaN:Number(raw);throw new NapsterError("http",response.status,Number.isFinite(n)&&n>=0?n:undefined);}
   if(method==="DELETE")return null;
@@ -21,10 +21,10 @@ export function createNapsterReadClient(key:string,transport:typeof fetch=fetch)
   listAgents:async()=>parse(agentListSchema,await request("/public/agents")),
   getAgent:async(id:string)=>{const expected=providerId.parse(id);const a=parse(agentDetailSchema,await request("/public/agents/"+encodeURIComponent(expected)));if(a.id!==expected)throw new NapsterError("invalid_response");return a;},
   getSession,
-  getSessionHistory:async(id:string)=>{
+  getSessionHistory:async(id:string,maxMs=240000)=>{const until=Date.now()+Math.min(240000,Math.max(1,maxMs));
    const expected=providerId.parse(id),all:unknown[]=[];let total:number|undefined;
    for(let pageIndex=0;pageIndex<20;pageIndex++){
-    const page=parse(historyPageSchema,await request("/public/sessions/"+encodeURIComponent(expected)+"/items?pageIndex="+pageIndex+"&pageSize=100"));
+    const left=until-Date.now();if(left<=0)throw new NapsterError("timeout");const page=parse(historyPageSchema,await request("/public/sessions/"+encodeURIComponent(expected)+"/items?pageIndex="+pageIndex+"&pageSize=100","GET",undefined,Math.min(12000,left)));
     if(page.pageIndex!==undefined&&page.pageIndex!==pageIndex)throw new NapsterError("invalid_response");
     const count=page.filteredCount??page.totalCount;
     if(count!==undefined){if(total!==undefined&&total!==count)throw new NapsterError("invalid_response");total=count;}

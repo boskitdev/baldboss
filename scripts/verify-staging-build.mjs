@@ -2,8 +2,13 @@
 import {neon} from "@neondatabase/serverless";
 import {spawnSync} from "node:child_process";
 import {createHash,createHmac} from "node:crypto";
+import {readdirSync,readFileSync} from "node:fs";
+import {join} from "node:path";
 import {sessionSchema,verifiedSettlement,historyPageSchema,normalizeHistoryItems} from "../src/integrations/napster/contracts.ts";
 const e=process.env;
+// Inspect installed declarations in the actual build; print only matching public SDK type lines.
+function sdkDeclarations(){const root="node_modules/@touchcastllc/napster-companion-api";const pkg=JSON.parse(readFileSync(join(root,"package.json"),"utf8"));const hits=[];function scan(dir){for(const entry of readdirSync(dir,{withFileTypes:true})){if(entry.name==="node_modules")continue;const path=join(dir,entry.name);if(entry.isDirectory())scan(path);else if(entry.name.endsWith(".d.ts")){const lines=readFileSync(path,"utf8").split("\n");for(let i=0;i<lines.length;i++)if(/inactiveTimeout\??:|onInactivityStatusChange\??:|speech_started|speech_ended|talk_state_changed|message_received/.test(lines[i]))hits.push({file:path.slice(root.length+1),line:i+1,declaration:lines[i].trim().slice(0,250)});}}}scan(root);console.log("BALDBOSS_SDK_DECLARATIONS "+JSON.stringify({version:pkg.version,hits:hits.slice(0,40)}));}
+if(e.VERCEL_ENV==="preview"&&["live-hardening","product-completion"].includes(e.VERCEL_GIT_COMMIT_REF))sdkDeclarations();
 // Dedicated historical Preview DB, never the active live-hardening meeting database.
 if(e.VERCEL_ENV==="preview"&&e.VERCEL_GIT_COMMIT_REF==="product-completion"&&e.BALDBOSS_PREVIEW_ISOLATED==="1"){
  const target=new URL(e.DATABASE_URL??"");
