@@ -1,7 +1,7 @@
 "use server";
 import {assertStagingRequest} from "@/modules/sessions/execution-request.server";
 import {stagingDeployment} from "@/modules/sessions/execution-policy";
-import {requireUser} from "@/common/server/auth";
+import {requireUser,requireSessionOwner} from "@/common/server/auth";
 import {reserveControlledSession} from "@/modules/sessions/admission.server";
 import {prepareControlledConnection,issueControlledConnection,confirmControlledReady,endControlledSession,recoverClosedHistory} from "@/modules/sessions/connection.server";
 import {resolveUserChange,freezePitch,freezeRevision,extendPitch} from "@/modules/sessions/lifecycle.server";
@@ -19,3 +19,12 @@ export async function submitRevision(id:string,version:number,key:string){const 
 export async function requestPitchExtension(id:string,version:number,key:string){const u=await requireUser();await assertStagingRequest();await extendPitch(u.id,z.uuid().parse(id),version,key);}
 
 export async function recoverMeetingHistory(id:string){const u=await requireUser();await assertStagingRequest();return recoverClosedHistory(u.id,z.uuid().parse(id));}
+
+// Browser observations only, not authorization or financial evidence. No raw messages are accepted.
+export async function reportMeetingDiagnostic(id:string,connectionId:string,input:unknown){
+ await assertStagingRequest();
+ const s=await requireSessionOwner(z.uuid().parse(id));
+ if(s.budgetPool!=="reserve"||s.providerConnectionId!==z.string().regex(/^[A-Za-z0-9_-]{1,200}$/).parse(connectionId))throw Error("Diagnostic binding mismatch");
+ const payload=z.object({marks:z.record(z.enum(["connect","bound","initialized","videoReady","avatarReady","mediaReady","contextDispatched","serverConfirmed","openingDispatched","firstUserSpeech","firstUserTranscript","firstBossSpeech","firstBossTranscript","endRequested","disconnect"]),z.number().int().positive().max(9999999999999)).optional(),kinds:z.array(z.object({kind:z.string().regex(/^[A-Za-z0-9_:-]{1,110}$/),count:z.number().int().min(1).max(100000)}).strict()).max(30)}).strict().parse(input);
+ console.info("BALDBOSS_BROWSER_DIAGNOSTIC",JSON.stringify({sessionId:id,source:"browser_observation",...payload}));
+}

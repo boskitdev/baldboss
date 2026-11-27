@@ -1,9 +1,9 @@
 "use client";
 import type { NapsterCompanionApiInstance } from "@touchcastllc/napster-companion-api";
 import { connectionSchema } from "./contracts";
-import { createScopedEventSink,withTemporaryMicMute,type VoiceEvent } from "./events";
+import { createScopedEventSink,withTemporaryMicMute,voiceEnvelopeKind,type VoiceEvent } from "./events";
 export type BrowserSessionStatus="entry"|"loading"|"permissionPending"|"permissionDismissed"|"permissionBlocked"|"readyAudio"|"readyVideo"|"failed"|"disconnected";
-type Options={generationId:string;mountContainer:HTMLElement;getToken:()=>Promise<{token:string;connection:{id:string}}>;onConnectionId:(id:string)=>void;onInitialized?:()=>void;onAvatarReady?:(ready:boolean)=>void;onEvent:(event:VoiceEvent)=>void;onStatus:(status:BrowserSessionStatus)=>void};
+type Options={generationId:string;mountContainer:HTMLElement;getToken:()=>Promise<{token:string;connection:{id:string}}>;onConnectionId:(id:string)=>void;onInitialized?:()=>void;onAvatarReady?:(ready:boolean)=>void;onEvent:(event:VoiceEvent)=>void;onDiagnostic?:(kind:string)=>void;onStatus:(status:BrowserSessionStatus)=>void};
 // No admission route exists in Foundation/P0. The caller must supply a server-authorized, single-use token getter.
 export function createNapsterBrowserAdapter(options:Options){
  let instance:NapsterCompanionApiInstance|null=null,active=true,started=false,ready=false,tokenUsed=false;
@@ -25,12 +25,12 @@ export function createNapsterBrowserAdapter(options:Options){
     features:{controls:{enabled:false},faceTracking:{enabled:false},screenShare:{enabled:false},pictureInPicture:{enabled:false}},
     onSessionStatusChange:status,
     onAvatarReady:yes=>{if(active)options.onAvatarReady?.(yes!==false);},
-    onData:raw=>sink.accept(options.generationId,raw),
-    onError:()=>status("failed"),
-    onDestroy:()=>{ready=false;status("disconnected");},
+    onData:raw=>{if(active){options.onDiagnostic?.(voiceEnvelopeKind(raw));sink.accept(options.generationId,raw);}},
+    onError:()=>{if(active)options.onDiagnostic?.("sdk_error");status("failed");},
+    onDestroy:()=>{if(active)options.onDiagnostic?.("sdk_destroy");ready=false;status("disconnected");},
    });
    if(!active){result.destroy();return;}instance=result;options.onInitialized?.();
-  }catch{if(active)status("failed");throw Error("Napster connection failed");}
+  }catch{if(active){options.onDiagnostic?.("sdk_init_failed");status("failed");}throw Error("Napster connection failed");}
  },
  mediaState(){return instance&&active&&ready?{muted:instance.isMicMuted,audioMuted:instance.isAudioMuted,userTalking:instance.isUserTalking,bossTalking:instance.isAvatarSpeaking}:null;},
  unmuteOutput(){current().unmuteAudio();},

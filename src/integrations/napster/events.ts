@@ -27,3 +27,13 @@ export async function withTemporaryMicMute<T>(mic:MicControl,work:()=>Promise<T>
  const original=mic.isMicMuted;mic.muteMic();
  try{return await work();}finally{if(stillCurrent()){if(original)mic.muteMic();else mic.unmuteMic();}}
 }
+
+// Redacted browser diagnostics: never retain text, audio, token, IDs, or arbitrary payload values.
+export function voiceEnvelopeKind(raw:unknown){
+ const obj=raw&&typeof raw==="object"&&!Array.isArray(raw)?raw as Record<string,unknown>:null;
+ const data=obj?.data&&typeof obj.data==="object"?obj.data as Record<string,unknown>:null;
+ const m=data?.message&&typeof data.message==="object"?data.message as Record<string,unknown>:null;
+ const safe=(v:unknown)=>typeof v==="string"&&/^[A-Za-z][A-Za-z0-9_-]{0,47}$/.test(v)?v:"unknown";
+ const event=safe(obj?.event),role=["user","assistant","agent","system"].includes(String(m?.role))?String(m?.role):"unknown",action=["delta","completed","started","ended","canceled"].includes(String(m?.action))?String(m?.action):"unknown";
+ return event+":"+role+":"+action+":"+(typeof m?.content==="string"?"text":"no-text")+":"+(normalizeVoiceEvent(raw)?"recognized":"unrecognized");
+}
