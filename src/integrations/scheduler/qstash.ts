@@ -1,6 +1,6 @@
 import {createHash,createHmac,timingSafeEqual} from "node:crypto";
 import {z} from "zod";
-import {clockPolicy,meetingTiming,activeLimit} from "@/modules/sessions/meeting-clock";
+import {clockPolicy,meetingTiming,activeLimit,activateClock} from "@/modules/sessions/meeting-clock";
 export const deadlineJob=z.object({sessionId:z.uuid(),generation:z.uuid(),deadline:z.number().int().positive(),tickAt:z.number().int().positive().optional()}).strict().refine(j=>j.tickAt===undefined||j.tickAt<j.deadline,"Tick must precede absolute deadline");
 export type DeadlineJob=z.infer<typeof deadlineJob>;
 export function verifySchedulerSignature(signature:string,body:string,url:string,keys:string[],now=Math.floor(Date.now()/1000)){
@@ -58,4 +58,22 @@ export function schedulerAllowance(raw:string|undefined,admitted:number,extensio
  const perSession=4*(6+3+2); // fixed worst case across policy changes, 44
  const remaining=Math.max(0,ceiling-50-admitted*perSession);
  return {ceiling,perSession,remaining,canAdmit:remaining>=perSession,expectedJobs:6+extensions};
+}
+
+// Pending readiness publishes its own active stop before activation. It is not a stage tick.
+// Reuse the same predicate for publish and cancellation so active protection survives stage changes.
+export function currentSchedulerTick(s:Parameters<typeof stageBoundaryJob>[0],job:DeadlineJob):boolean{
+ if(job.tickAt===undefined||job.sessionId!==s.id||s.budgetPool!=="reserve"||(s.configSnapshot as {providerMode?:string}).providerMode!=="napster")return false;
+ const ctx=s.contextState as {live?:{generation:string;deadline:number;phase?:string;scheduleId?:string};readyClaim?:string};
+ if(!ctx.live||ctx.live.generation!==job.generation||ctx.live.deadline!==job.deadline)return false;
+ const clock=clockPolicy(s.configSnapshot),timing=meetingTiming(s.contextState);
+ if(clock&&timing){
+  if(s.status==="pending"){
+   if(job.tickAt===Math.ceil(Date.parse(timing.setupDeadlineAt)/1000))return true;
+   if(ctx.live.phase!=="bound"||!ctx.live.scheduleId||typeof ctx.readyClaim!=="string"||!Number.isFinite(Date.parse(ctx.readyClaim)))return false;
+   try{const proposed=activateClock(timing,clock,new Date(ctx.readyClaim),s.expiresAt);return job.tickAt===Math.ceil(Date.parse(proposed.activeDeadlineAt!)/1000);}catch{return false;}
+  }
+  if(s.status==="active"&&timing.activeDeadlineAt&&job.tickAt===Math.ceil(Date.parse(timing.activeDeadlineAt)/1000))return true;
+ }
+ return stageBoundaryJob(s)?.tickAt===job.tickAt;
 }

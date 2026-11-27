@@ -117,7 +117,7 @@ export async function confirmControlledReady(owner:string,id:string,connectionId
     return stageBoundaryJob(next);
    }));
    if(stage&&stage.tickAt!==prepared.stop.tickAt)await publishAccounted(stage);
-  }catch{await endControlledSession(id,"readiness_protection_failed",owner);throw Error("Independent active deadline unavailable");}
+  }catch(error){console.warn("BALDBOSS_READINESS_PROTECTION_FAILED",JSON.stringify({sessionId:id,...schedulerPublishDiagnostic(error),stateError:error instanceof Error&&["Stale stage boundary","Readiness expired","Scheduler reservation exhausted","Recovery capacity protected","Previous scheduler publish unresolved or terminal","Scheduler generation mismatch","Live execution not activated"].includes(error.message)?error.message:undefined}));await endControlledSession(id,"readiness_protection_failed",owner);throw Error("Independent active deadline unavailable");}
   return;
  }
  // Historical/fixture policy compatibility; never reinterpret settled records.
@@ -130,6 +130,8 @@ async function findOrphan(id:string){const api=getNapsterReadClient(),matches:st
 export async function endControlledSession(id:string,reason:string,owner?:string,job?:DeadlineJob){
  z.uuid().parse(id);if(job){deadlineJob.parse(job);if(job.tickAt!==undefined)throw Error("Not an absolute deadline job");}
  const claim=await withDatabase(db=>db.transaction(async tx=>{const {s}=await locked(tx,id,owner);if(s.reconciledAt)return null;const p=state(s);
+  // A setup callback may have read pending just before readiness committed. Recheck under the same session lock.
+  if(reason==="setup_deadline"&&s.status==="active"&&(s.contextState as {activeProtection?:boolean}).activeProtection)return null;
  if(job&&(!p.success||p.data.generation!==job.generation||p.data.deadline!==job.deadline))return null;
  if(job&&Date.now()<job.deadline*1000)throw Error("Deadline not reached");
  if(p.success&&(p.data.leaseUntil??0)>Date.now())throw Error("Termination already in progress");
