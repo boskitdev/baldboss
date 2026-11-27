@@ -2,7 +2,7 @@
 import type { NapsterCompanionApiInstance } from "@touchcastllc/napster-companion-api";
 import { connectionSchema } from "./contracts";
 import { createScopedEventSink,withTemporaryMicMute,voiceEnvelopeKind,type VoiceEvent } from "./events";
-export type BrowserSessionStatus="entry"|"loading"|"permissionPending"|"permissionDismissed"|"permissionBlocked"|"readyAudio"|"readyVideo"|"failed"|"disconnected";
+export type BrowserSessionStatus="entry"|"loading"|"permissionPending"|"permissionDismissed"|"permissionBlocked"|"readyAudio"|"readyVideo"|"failed"|"disconnected"|"ended";
 type Options={generationId:string;mountContainer:HTMLElement;getToken:()=>Promise<{token:string;connection:{id:string}}>;onConnectionId:(id:string)=>void;onInitialized?:()=>void;onAvatarReady?:(ready:boolean)=>void;onEvent:(event:VoiceEvent)=>void;onDiagnostic?:(kind:string)=>void;onStatus:(status:BrowserSessionStatus)=>void};
 // No admission route exists in Foundation/P0. The caller must supply a server-authorized, single-use token getter.
 export function createNapsterBrowserAdapter(options:Options){
@@ -22,9 +22,10 @@ export function createNapsterBrowserAdapter(options:Options){
    },{
     layout:{type:"inline",mountContainer:options.mountContainer},
     style:{view:"rectangle",accentColor:"#facc15"},
-    features:{controls:{enabled:false},faceTracking:{enabled:false},screenShare:{enabled:false},pictureInPicture:{enabled:false}},
+    features:{inactiveTimeout:{enabled:false},controls:{enabled:false},faceTracking:{enabled:false},screenShare:{enabled:false},pictureInPicture:{enabled:false}},
     onSessionStatusChange:status,
     onAvatarReady:yes=>{if(active)options.onAvatarReady?.(yes!==false);},
+    onInactivityStatusChange:isInactive=>{if(active)options.onDiagnostic?.(isInactive?"sdk_inactive":"sdk_active");},
     onData:raw=>{if(active){options.onDiagnostic?.(voiceEnvelopeKind(raw));sink.accept(options.generationId,raw);}},
     onError:()=>{if(active)options.onDiagnostic?.("sdk_error");status("failed");},
     onDestroy:()=>{if(active)options.onDiagnostic?.("sdk_destroy");ready=false;status("disconnected");},
@@ -40,6 +41,6 @@ export function createNapsterBrowserAdapter(options:Options){
  async sendUserText(text:string){if(!text.trim()||text.length>16000)throw Error("Invalid message");const {DataChannelMessageType}=await import("@touchcastllc/napster-companion-api");current().sendCommand({type:DataChannelMessageType.SEND_MESSAGE,data:{text,role:"user",trigger_response:true}});},
  // Application state only; provider context is not an authorization boundary.
  async sendAppContext(text:string,triggerResponse=false){if(!text.trim()||text.length>16000)throw Error("Invalid context");const {DataChannelMessageType}=await import("@touchcastllc/napster-companion-api");current().sendCommand({type:DataChannelMessageType.SEND_MESSAGE,data:{text,role:"system",trigger_response:triggerResponse,delay:true}});},
- destroy(){if(!active)return;active=false;ready=false;sink.close();const previous=instance;instance=null;previous?.destroy();options.onStatus("disconnected");}
+ destroy(){if(!active)return;active=false;ready=false;sink.close();const previous=instance;instance=null;previous?.destroy();options.onStatus("ended");}
  };
 }

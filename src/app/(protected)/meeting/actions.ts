@@ -4,7 +4,7 @@ import {stagingDeployment} from "@/modules/sessions/execution-policy";
 import {requireUser,requireSessionOwner} from "@/common/server/auth";
 import {reserveControlledSession} from "@/modules/sessions/admission.server";
 import {prepareControlledConnection,issueControlledConnection,confirmControlledReady,endControlledSession,recoverClosedHistory} from "@/modules/sessions/connection.server";
-import {resolveUserChange,freezePitch,freezeRevision,extendPitch} from "@/modules/sessions/lifecycle.server";
+import {resolveUserChange,freezePitch,freezeRevision,extendPitch,beginPitchCapture} from "@/modules/sessions/lifecycle.server";
 import {z} from "zod";
 import {after} from "next/server";
 import {reconcileSchedulerOperations} from "@/integrations/scheduler/accounting.server";
@@ -28,3 +28,6 @@ export async function reportMeetingDiagnostic(id:string,connectionId:string,inpu
  const payload=z.object({marks:z.partialRecord(z.enum(["connect","bound","initialized","videoReady","avatarReady","mediaReady","contextDispatched","serverConfirmed","openingDispatched","firstUserSpeech","firstUserTranscript","firstBossSpeech","firstBossTranscript","endRequested","disconnect"]),z.number().int().positive().max(9999999999999)).optional(),kinds:z.array(z.object({kind:z.string().regex(/^[A-Za-z0-9_:-]{1,110}$/),count:z.number().int().min(1).max(100000)}).strict()).max(30)}).strict().parse(input);
  console.info("BALDBOSS_BROWSER_DIAGNOSTIC",JSON.stringify({sessionId:id,source:"browser_observation",...payload}));
 }
+
+export async function finishSpokenPitch(id:string,version:number,key:string){const u=await requireUser();await assertStagingRequest();await beginPitchCapture(u.id,z.uuid().parse(id),version,key);}
+export async function meetingForegroundState(id:string){await assertStagingRequest();const s=await requireSessionOwner(z.uuid().parse(id));const limit=s.status==="pending"?((s.contextState as {meetingTiming?:{setupDeadlineAt?:string}}).meetingTiming?.setupDeadlineAt??s.expiresAt.toISOString()):((s.contextState as {meetingTiming?:{activeDeadlineAt?:string}}).meetingTiming?.activeDeadlineAt??s.expiresAt.toISOString());return {valid:["pending","active"].includes(s.status)&&Date.parse(limit)>Date.now()&&!s.reconciledAt,status:s.status};}

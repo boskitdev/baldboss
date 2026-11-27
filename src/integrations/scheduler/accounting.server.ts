@@ -39,3 +39,15 @@ export async function reconcileSchedulerOperations(){
  }
  return {checked:pending.length,resolved};
 }
+
+// A lost acknowledgement may still have created a job. Inspect its exact dedup label, bound to the current generation; never free uncertain attempts.
+export async function recoverStagePublication(job:DeadlineJob){
+ if(!stagingDeployment()||job.tickAt===undefined||job.tickAt*1000<=Date.now()+1000)return false;
+ for(let i=0;i<2;i++){
+  const result=await request("/v2/logs?label="+encodeURIComponent(schedulerLabel(job)));
+  if(result.ok){const id=recoverPublishedId(await result.json());if(id){
+   const accepted=await mutateScheduler(async(l,tx)=>{const [s]=await tx.select().from(sessions).where(eq(sessions.id,job.sessionId));const o=l.allocations[job.sessionId]?.operations[operationKey(job)];if(!s||s.reconciledAt||!currentSchedulerTick(s,job)||!o||terminal(o.state))return false;acknowledge(l,job,id);return true;});if(accepted)return true;
+  }}
+  if(i===0&&job.tickAt*1000>Date.now()+1500)await new Promise(r=>setTimeout(r,300));
+ }return false;
+}

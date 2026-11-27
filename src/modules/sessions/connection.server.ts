@@ -128,9 +128,9 @@ export async function confirmControlledReady(owner:string,id:string,connectionId
 }
 export async function assertProviderInventoryClear(exceptClosedId?:string){const api=getNapsterReadClient();return verifyClearProviderInventory(page=>api.listSessions(page),exceptClosedId);}
 async function findOrphan(id:string){const api=getNapsterReadClient(),matches:string[]=[];for(let page=0;page<20;page++){const result=await api.listSessions(page);for(const p of result.items)if(p.tags?.baldbossSession===id)matches.push(p.id);if(result.items.length<100){if(matches.length!==1)throw Error("Orphan identity unresolved");return matches[0];}}throw Error("Provider inventory incomplete");}
-export async function endControlledSession(id:string,reason:string,owner?:string,job?:DeadlineJob){
+export async function endControlledSession(id:string,reason:string,owner?:string,job?:DeadlineJob,stageGuard?:DeadlineJob){
  z.uuid().parse(id);if(job){deadlineJob.parse(job);if(job.tickAt!==undefined)throw Error("Not an absolute deadline job");}
- const claim=await withDatabase(db=>db.transaction(async tx=>{const {s}=await locked(tx,id,owner);if(s.reconciledAt)return null;const p=state(s);
+ const claim=await withDatabase(db=>db.transaction(async tx=>{const {s}=await locked(tx,id,owner);if(s.reconciledAt)return null;const p=state(s);if(stageGuard&&(s.status!=="active"||!p.success||p.data.generation!==stageGuard.generation||p.data.deadline!==stageGuard.deadline||stageBoundaryJob(s)?.tickAt!==stageGuard.tickAt))return null;
   // A setup callback may have read pending just before readiness committed. Recheck under the same session lock.
   if(reason==="setup_deadline"&&s.status==="active"&&(s.contextState as {activeProtection?:boolean}).activeProtection)return null;
  if(job&&(!p.success||p.data.generation!==job.generation||p.data.deadline!==job.deadline))return null;

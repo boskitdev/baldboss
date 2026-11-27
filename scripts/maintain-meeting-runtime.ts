@@ -64,7 +64,7 @@ async function run(){
  const latest=await db.select().from(sessions).where(and(eq(sessions.budgetPool,"reserve"),eq(sessions.status,"completed"))).orderBy(desc(sessions.endedAt)).limit(2);
  for(const row of latest){
   if(!row.providerConnectionId||!row.providerClosedAt||!row.reconciledAt)continue;
-  try{const h=await api.getSessionHistory(row.providerConnectionId);const result=await recoverClosedHistory(row.userId,row.id);const after=await recoverClosedHistory(row.userId,row.id);console.log("BALDBOSS_LATEST_HISTORY "+JSON.stringify({sessionId:row.id,messages:h.items.length,user:h.items.filter(i=>i.role==="user").length,invalid:h.invalidMessages,unsupported:h.unsupported,tools:h.toolEvents,result,repeat:after}));}catch(err){console.warn("BALDBOSS_LATEST_HISTORY_UNRESOLVED "+JSON.stringify({sessionId:row.id,error:err instanceof Error?err.name:"unknown"}));}
+  try{const h=await api.getSessionHistory(row.providerConnectionId);const result=await recoverClosedHistory(row.userId,row.id);const after=await recoverClosedHistory(row.userId,row.id);const provider=await api.getSession(row.providerConnectionId);console.log("BALDBOSS_LATEST_HISTORY "+JSON.stringify({sessionId:row.id,closeReason:provider.closeReason??null,messages:h.items.length,user:h.items.filter(i=>i.role==="user").length,invalid:h.invalidMessages,unsupported:h.unsupported,tools:h.toolEvents,result,repeat:after}));}catch(err){console.warn("BALDBOSS_LATEST_HISTORY_UNRESOLVED "+JSON.stringify({sessionId:row.id,error:err instanceof Error?err.name:"unknown"}));}
  }
  try{await reconcileSchedulerOperations();console.log("BALDBOSS_SCHEDULER_RECONCILED");}catch{console.warn("BALDBOSS_SCHEDULER_RECONCILIATION_DEFERRED");}
 }
