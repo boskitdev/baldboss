@@ -5,6 +5,7 @@ import {withDatabase} from "@/integrations/database/transaction.server";
 import {appConfig,auditLogs,bosses,sessions,usageLedger,users} from "@/integrations/database/schema";
 import {meetingPolicySchema,resolveMeetingPolicy} from "@/config/policies";
 import {endControlledSession,stopAllControlled} from "@/modules/sessions/connection.server";
+import {schedulerLedger,schedulerTotals} from "@/integrations/scheduler/accounting";
 import {providerHardBoundVerified} from "@/modules/sessions/controlled-policy";
 type Db=Parameters<Parameters<typeof withDatabase>[0]>[0];type Tx=Parameters<Parameters<Db["transaction"]>[0]>[0];
 async function admin(tx:Tx,actor:string){const [g]=await tx.select().from(appConfig).where(eq(appConfig.id,"global")).for("update");const [u]=await tx.select().from(users).where(eq(users.id,z.uuid().parse(actor))).for("update");if(!g||u?.status!=="active"||u.role!=="admin")throw Error("Administrator required");return g;}
@@ -41,3 +42,16 @@ export async function enableControlledAdmission(actor:string){if(!providerHardBo
 export async function checkAccounting(actor:string){return withDatabase(db=>db.transaction(async tx=>{await admin(tx,actor);
  const result=await tx.execute(sql`with totals as (select user_id,sum(granted_delta_seconds) granted,sum(reserved_delta_seconds) reserved,sum(charged_delta_seconds) charged from usage_ledger group by user_id), pools as (select budget_pool,sum(reserved_delta_microusd) reserved,sum(charged_delta_microusd) charged from usage_ledger group by budget_pool) select (select count(*)::int from users u left join totals t on t.user_id=u.id where u.granted_seconds<>coalesce(t.granted,0) or u.reserved_seconds<>coalesce(t.reserved,0) or u.charged_seconds<>coalesce(t.charged,0)) as user_mismatches,(select count(*)::int from app_config g where g.public_reserved_microusd<>coalesce((select reserved from pools where budget_pool='public'),0) or g.public_charged_microusd<>coalesce((select charged from pools where budget_pool='public'),0) or g.reserve_reserved_microusd<>coalesce((select reserved from pools where budget_pool='reserve'),0) or g.reserve_charged_microusd<>coalesce((select charged from pools where budget_pool='reserve'),0)) as pool_mismatches`);
  return result.rows[0];}));}
+
+// This records an explicit account-meter observation; it never resets or overrides the financial gate.
+export async function recordSchedulerBaseline(actor:string,input:unknown){
+ if(process.env.VERCEL_ENV!=="production")throw Error("Production scheduler only");
+ const value=z.object({externalAttempts:z.number().int().min(0).max(500),evidence:z.string().trim().min(12).max(300),exclusive:z.literal(true)}).strict().parse(input);
+ return withDatabase(db=>db.transaction(async tx=>{const g=await admin(tx,actor),ledger=schedulerLedger(g.usagePolicy);
+ if(g.liveEnabled||(g.usagePolicy as {controlledTestEnabled?:boolean}).controlledTestEnabled)throw Error("Disable admissions before observation");
+ if(schedulerTotals(ledger).active||Object.values(ledger.allocations).some(a=>!a.closed))throw Error("Outstanding scheduler workload");
+ if(value.externalAttempts<ledger.externalObserved)throw Error("Observation cannot reset consumption");
+ ledger.externalObserved=value.externalAttempts;ledger.externalVerified=true;
+ await tx.update(appConfig).set({usagePolicy:{...g.usagePolicy as object,schedulerAccounting:ledger},updatedAt:new Date()}).where(eq(appConfig.id,"global"));
+ await log(tx,actor,"scheduler-baseline","settings","global",{externalAttempts:value.externalAttempts,evidence:value.evidence,exclusive:true});
+ }));}
