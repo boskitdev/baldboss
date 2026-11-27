@@ -8,7 +8,7 @@ import {runtimeRubricSchema} from "@/modules/evaluation/engine";
 import {persistAssessment} from "@/modules/evaluation/persistence.server";
 import {recordResearch,proposeChange,updateContext,storePitchCandidate} from "./lifecycle.server";
 import {getNapsterReadClient} from "@/integrations/napster/client.server";
-import {providerToolCall} from "@/integrations/napster/tool-auth";
+import {providerToolCall,normalizeProviderArguments} from "@/integrations/napster/tool-auth";
 import {enterImprovement,enterVerdict} from "./lifecycle.server";
 import {finalizeReport} from "@/modules/reports/report.server";
 type Binding={ownerId:string;sessionId:string;connectionId:string};
@@ -19,7 +19,7 @@ export async function executeBoundTool(binding:Binding,name:string,args:unknown,
  return dispatchBoundTool(binding,name,args,expectedVersion,invocationId,false);
 }
 // Only the dedicated authenticated provider route may call this entry point.
-export async function executeAuthenticatedProviderTool(raw:unknown){const call=providerToolCall.parse(raw),id=call.metadata.tags.baldbossSession;const db=getDatabase();const [s]=await db.select().from(sessions).where(eq(sessions.id,id));if(!s||!s.providerConnectionId||s.status!=="active"||s.budgetPool!=="reserve"||(s.configSnapshot as {providerMode?:string}).providerMode!=="napster"||s.expiresAt<=new Date())throw Error("Provider session unavailable");const observed=await getNapsterReadClient().getSession(s.providerConnectionId);if(observed.status!=="started"||observed.tags?.baldbossSession!==id)throw Error("Provider binding unverified");return dispatchBoundTool({ownerId:s.userId,sessionId:id,connectionId:s.providerConnectionId},call.name,call.arguments,s.rowVersion,call.call_id,true);}
+export async function executeAuthenticatedProviderTool(raw:unknown){const call=providerToolCall.parse(raw),id=call.metadata.tags.baldbossSession;const db=getDatabase();const [s]=await db.select().from(sessions).where(eq(sessions.id,id));if(!s||!s.providerConnectionId||s.status!=="active"||s.budgetPool!=="reserve"||(s.configSnapshot as {providerMode?:string}).providerMode!=="napster"||s.expiresAt<=new Date())throw Error("Provider session unavailable");const observed=await getNapsterReadClient().getSession(s.providerConnectionId);if(observed.status!=="started"||observed.tags?.baldbossSession!==id)throw Error("Provider binding unverified");return dispatchBoundTool({ownerId:s.userId,sessionId:id,connectionId:s.providerConnectionId},call.name,normalizeProviderArguments(call.name,call.arguments),s.rowVersion,call.call_id,true);}
 async function dispatchBoundTool(binding:Binding,name:string,args:unknown,expectedVersion:number,invocationId:string,trusted:boolean){
  z.uuid().parse(binding.ownerId);z.uuid().parse(binding.sessionId);z.string().min(1).max(100).parse(invocationId);
  const parsed=parseTool(name,args);const db=getDatabase();

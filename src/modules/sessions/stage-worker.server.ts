@@ -3,7 +3,7 @@ import {eq,and} from "drizzle-orm";
 import {getDatabase} from "@/integrations/database/client.server";
 import {sessions,assessments} from "@/integrations/database/schema";
 import {getNapsterReadClient} from "@/integrations/napster/client.server";
-import {nextTick,scheduleDeadline,schedulerConfig,type DeadlineJob} from "@/integrations/scheduler/qstash";
+import {stageBoundaryJob,type DeadlineJob} from "@/integrations/scheduler/qstash";
 import {freezePitch,freezeRevision,enterImprovement,enterVerdict} from "./lifecycle.server";
 import {finalizeReport} from "@/modules/reports/report.server";
 import {endControlledSession} from "./connection.server";
@@ -18,6 +18,7 @@ export async function runStageWatchdog(job:DeadlineJob){
  if(Date.now()>=job.deadline*1000){await endControlledSession(s.id,"absolute_deadline",undefined,{sessionId:job.sessionId,generation:job.generation,deadline:job.deadline});return;}
  if(s.status==="ending"||s.status==="disconnected"){await endControlledSession(s.id,"watchdog_reconcile");return;}
  if(s.status==="active"){
+  const boundary=stageBoundaryJob(s);if(!boundary||boundary.tickAt!==job.tickAt)return;
   const p=reservationPolicy.parse((s.configSnapshot as {reservationPolicy:unknown}).reservationPolicy);
   const reserveAt=s.expiresAt.getTime()-p.finalizationReserveSeconds*1000;
   const now=Date.now(),key="watchdog:"+s.rowVersion;
@@ -43,5 +44,5 @@ export async function runStageWatchdog(job:DeadlineJob){
    await freezeRevision(s.userId,s.id,s.rowVersion,key);
   }
  }
- const next=nextTick(job,Date.now());if(next)await scheduleDeadline(next,schedulerConfig());
+ // Each committed stage change schedules its own boundary. No recurring watchdog loop.
 }

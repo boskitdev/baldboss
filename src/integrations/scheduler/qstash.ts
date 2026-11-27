@@ -13,11 +13,38 @@ export function verifySchedulerSignature(signature:string,body:string,url:string
   const supplied=Buffer.from(mac,"base64url");return keys.filter(Boolean).some(key=>{const expected=createHmac("sha256",key).update(header+"."+payload).digest();return supplied.length===expected.length&&timingSafeEqual(supplied,expected);});
  }catch{return false;}
 }
-export async function scheduleDeadline(job:DeadlineJob,config:{token:string;url:string;protectionHeader?:string},transport:typeof fetch=fetch){
+export async function scheduleDeadline(job:DeadlineJob,config:{token:string;url:string;protectionHeader?:string;origin?:string},transport:typeof fetch=fetch){
  const data=deadlineJob.parse(job),url=new URL(config.url);if(url.protocol!=="https:"||url.username||url.password||url.search||url.hash||url.pathname!=="/api/internal/deadline"||!config.token)throw Error("Scheduler not configured");
- const r=await transport("https://qstash.upstash.io/v2/publish/"+url.href,{method:"POST",headers:{Authorization:"Bearer "+config.token,"Content-Type":"application/json","Upstash-Not-Before":String(data.tickAt??data.deadline),"Upstash-Retries":"3","Upstash-Deduplication-Id":data.tickAt?data.generation+":tick:"+data.tickAt:data.generation,...(config.protectionHeader?{"Upstash-Forward-x-vercel-protection-bypass":config.protectionHeader}:{})},body:JSON.stringify(data),redirect:"error",signal:AbortSignal.timeout(10000)});
+ const origin=new URL(config.origin??"https://qstash.upstash.io");if(origin.protocol!=="https:"||!/^qstash(?:-[a-z0-9-]+)?\.upstash\.io$/.test(origin.hostname)||origin.username||origin.password||origin.port||origin.search||origin.hash||origin.pathname!=="/")throw Error("Invalid QStash origin");
+ const r=await transport(origin.origin+"/v2/publish/"+url.href,{method:"POST",headers:{Authorization:"Bearer "+config.token,"Content-Type":"application/json","Upstash-Not-Before":String(data.tickAt??data.deadline),"Upstash-Retries":"3","Upstash-Deduplication-Id":data.tickAt?data.generation+":tick:"+data.tickAt:data.generation,...(config.protectionHeader?{"Upstash-Forward-x-vercel-protection-bypass":config.protectionHeader,"Upstash-Redact-Fields":"header[x-vercel-protection-bypass]"}:{})},body:JSON.stringify(data),redirect:"error",signal:AbortSignal.timeout(10000)});
  if(!r.ok)throw Error("Scheduler rejected deadline");return z.object({messageId:z.string().min(1)}).parse(await r.json()).messageId;
 }
 
-export function schedulerConfig(){return {token:process.env.QSTASH_TOKEN??"",url:process.env.BALDBOSS_DEADLINE_URL??"",protectionHeader:process.env.BALDBOSS_CALLBACK_AUTOMATION_SECRET};}
+export function schedulerConfig(){return {token:process.env.QSTASH_TOKEN??"",origin:process.env.QSTASH_URL,url:process.env.BALDBOSS_DEADLINE_URL??"",protectionHeader:process.env.BALDBOSS_CALLBACK_AUTOMATION_SECRET};}
 export function nextTick(job:DeadlineJob,now:number):DeadlineJob|null{const start=job.tickAt??Math.floor(now/1000);const at=start+10;return at<job.deadline?{sessionId:job.sessionId,generation:job.generation,deadline:job.deadline,tickAt:at}:null;}
+
+// Calculate a single actual stage boundary; the separately published absolute job is never replaced.
+export function stageBoundaryJob(s:{id:string;contextState:unknown;configSnapshot:unknown;budgetPool:string;status:string;currentStage:string;processingState:string;stageDeadlineAt:Date|null;processingDeadlineAt:Date|null;expiresAt:Date}):DeadlineJob|null{
+ if(s.status!=="active"||s.budgetPool!=="reserve"||(s.configSnapshot as {providerMode?:string}).providerMode!=="napster")return null;
+ const live=z.object({generation:z.uuid(),deadline:z.number().int().positive()}).parse((s.contextState as {live?:unknown}).live);
+ const reserve=z.object({reservationPolicy:z.object({finalizationReserveSeconds:z.number().int().positive()})}).parse(s.configSnapshot).reservationPolicy.finalizationReserveSeconds;
+ const reserveAt=s.expiresAt.getTime()-reserve*1000;
+ const processing=s.processingState==="initial_assessment"||s.processingState==="final_assessment";
+ const at=processing?s.processingDeadlineAt:s.stageDeadlineAt;
+ if(!at)throw Error("Missing stage boundary");
+ const capped=s.processingState==="initial_assessment"||!processing&&(s.currentStage==="pitch"||s.currentStage==="improvement")?Math.min(at.getTime(),reserveAt):at.getTime();
+ const tickAt=Math.ceil(capped/1000);
+ if(tickAt>=live.deadline)return null;
+ return deadlineJob.parse({sessionId:s.id,generation:live.generation,deadline:live.deadline,tickAt});
+}
+
+// Conservative lifetime allocation until the actual account reset window is established.
+// Six normal boundaries (including absolute stop), up to configured extensions, and two recovery jobs.
+// Each job may consume initial delivery plus three retries. Keep 50 messages outside admission.
+export function schedulerAllowance(raw:string|undefined,admitted:number,extensions:number){
+ const ceiling=raw===undefined?500:Number(raw);
+ if(!Number.isSafeInteger(ceiling)||ceiling<50||ceiling>500||!Number.isSafeInteger(admitted)||admitted<0||!Number.isSafeInteger(extensions)||extensions<0||extensions>3)throw Error("Invalid scheduler allowance");
+ const perSession=4*(6+3+2); // fixed worst case across policy changes, 44
+ const remaining=Math.max(0,ceiling-50-admitted*perSession);
+ return {ceiling,perSession,remaining,canAdmit:remaining>=perSession,expectedJobs:6+extensions};
+}
