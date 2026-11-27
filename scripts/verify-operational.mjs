@@ -1,4 +1,4 @@
-// Explicit isolated-preview operational probe. No connections, mutations, or secret logging.
+// Explicit isolated-preview operational probe. May register/attach provider configuration; never opens paid connections.
 const required=["NAPSTER_API","QSTASH_TOKEN","QSTASH_CURRENT_SIGNING_KEY","QSTASH_NEXT_SIGNING_KEY","BALDBOSS_DEADLINE_URL","BALDBOSS_CALLBACK_AUTOMATION_SECRET","BALDBOSS_TOOL_CALLBACK_SECRET","CLERK_SECRET_KEY","DATABASE_URL"];
 const out=(label,data)=>console.log("BALDBOSS_OPS "+label+" "+JSON.stringify(data));
 if(process.env.VERCEL_ENV!=="preview"||process.env.BALDBOSS_PREVIEW_ISOLATED!=="1"||process.env.VERCEL_GIT_COMMIT_REF!=="live-hardening"){throw Error("Isolated live-hardening preview required");}
@@ -23,7 +23,6 @@ try{const q=new URL(process.env.QSTASH_URL||"https://qstash.upstash.io");
 }catch(e){out("qstash",{error:e?.name??"Error"});}
 
 /* One explicitly authorized activation attempt. No paid sessions, no database writes. */
-import {randomUUID} from "node:crypto";
 import {readFileSync,mkdtempSync,writeFileSync,rmSync} from "node:fs";
 import {pathToFileURL} from "node:url";
 import {join} from "node:path";
