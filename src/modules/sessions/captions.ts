@@ -1,22 +1,28 @@
 import type {VoiceEvent} from "@/integrations/napster/events";
-export type Caption={key:string;speaker:"user"|"boss";text:string;state:"partial"|"observed_end"|"completed"};
+export type Caption={key:string;speaker:"user"|"boss";text:string;state:"partial"|"observed_end"|"completed";providerItemId?:string;interrupted?:boolean;sequence?:number};
 function lastPartial(rows:Caption[],speaker:Caption["speaker"]){for(let i=rows.length-1;i>=0;i--)if(rows[i].speaker===speaker&&rows[i].state==="partial")return i;return -1;}
+function nextSequence(rows:Caption[]){return (rows.at(-1)?.sequence??rows.length)+1;}
+function append(rows:Caption[],event:{speaker:Caption["speaker"];providerItemId?:string},text:string,state:Caption["state"]){const sequence=nextSequence(rows);return [...rows.slice(-99),{key:event.providerItemId?event.speaker+":"+event.providerItemId:event.speaker+":local:"+sequence,speaker:event.speaker,text,state,providerItemId:event.providerItemId,sequence}];}
 export function accumulateCaption(rows:Caption[],event:VoiceEvent):Caption[]{
  if(event.type==="speech"){
-  if(event.state==="started")return rows;
-  const last=event.providerItemId?rows.findLastIndex(c=>c.key===event.speaker+":"+event.providerItemId&&c.state==="partial"):lastPartial(rows,event.speaker);
-  return last<0?rows:rows.map((c,i)=>i===last?{...c,state:"observed_end"}:c);
+  const key=event.providerItemId?event.speaker+":"+event.providerItemId:null;
+  const exact=key?rows.findIndex(c=>c.providerItemId===event.providerItemId&&c.speaker===event.speaker):-1;
+  if(event.state==="started"){
+   if(exact>=0||!key&&lastPartial(rows,event.speaker)>=0)return rows;
+   return append(rows,event,"","partial");
+  }
+  const last=key?exact:lastPartial(rows,event.speaker);
+  return last<0?rows:rows.map((c,i)=>i===last?{...c,state:c.state==="completed"?"completed":"observed_end",...(event.state==="canceled"?{interrupted:true}:{})}:c);
  }
  if(event.type!=="transcript")return rows;
  const key=event.providerItemId?event.speaker+":"+event.providerItemId:null;
- let last=key?rows.findIndex(c=>c.key===key):lastPartial(rows,event.speaker);
- // If an end event preceded a completed snapshot without an item ID, merge only an exact prefix match
- // with the last same-speaker observation. Do not append completed snapshots as deltas.
+ let last=key?rows.findIndex(c=>c.providerItemId===event.providerItemId&&c.speaker===event.speaker):lastPartial(rows,event.speaker);
+ if(key&&last<0){const possible=rows.map((c,i)=>({c,i})).filter(x=>x.c.speaker===event.speaker&&!x.c.providerItemId&&x.c.state!=="completed"&&!x.c.text);if(possible.length===1)last=possible[0].i;}
  if(!key&&last<0&&event.state==="completed"){
-  const candidate=rows.findLastIndex(c=>c.speaker===event.speaker);
-  if(candidate>=0&&rows[candidate].state==="observed_end"&&event.text.startsWith(rows[candidate].text))last=candidate;
+  const possible=rows.map((c,i)=>({c,i})).filter(x=>x.c.speaker===event.speaker&&x.c.state==="observed_end"&&(!x.c.text||event.text.startsWith(x.c.text)));
+  if(possible.length===1)last=possible[0].i;
  }
- if(last>=0)return rows.map((c,i)=>i!==last?c:event.state==="completed"?{...c,text:(event.text||c.text).slice(0,16000),state:"completed"}:c.state==="completed"?c:{...c,text:(c.text+event.text).slice(0,16000)});
+ if(last>=0)return rows.map((c,i)=>i!==last?c:event.state==="completed"?{...c,...(event.providerItemId?{providerItemId:event.providerItemId}:{}),text:(event.text||c.text).slice(0,16000),state:"completed"}:c.state==="completed"?c:{...c,...(event.providerItemId?{providerItemId:event.providerItemId}:{}),text:(c.text+event.text).slice(0,16000)});
  if(!event.text.trim())return rows;
- return [...rows.slice(-49),{key:key??event.speaker+":local:"+String(Date.now())+":"+rows.length,speaker:event.speaker,text:event.text,state:event.state}];
+ return append(rows,event,event.text,event.state);
 }

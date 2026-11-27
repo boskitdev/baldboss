@@ -37,18 +37,19 @@ export function createOpeningOperation(observe:(kind:string)=>void){
    attempted=true;set("requested");try{await send();if(current()==="requested"){dispatchedAt=Date.now();set("dispatched");}}catch{if(current()==="requested")set("failed");}
   },
   check(now=Date.now()){if(state==="dispatched"&&now-dispatchedAt>=8000)set("failed");},
-  bossSpeech(started:boolean,canceled=false){if(started&&userSpoke&&(state==="pending"||state==="failed")){set("natural_response");return;}if(started&&(state==="requested"||state==="dispatched"||state==="pending"||state==="failed"))set("speech_observed");else if(!started&&state==="speech_observed")set(canceled?"failed":"completed");},
-  userPitch(text:string){if(text.trim())userSpoke=true;if(state==="pending"&&isSubstantivePitch(text))set("superseded");}
+  bossSpeech(started:boolean,canceled=false){if(started&&userSpoke&&(state==="pending"||state==="failed"||state==="requested"||state==="dispatched")){set("natural_response");return;}if(started&&(state==="requested"||state==="dispatched"))set("speech_observed");else if(!started&&state==="speech_observed")set(canceled?"failed":"completed");},
+  userPitch(text:string){if(text.trim())userSpoke=true;if(["pending","requested","dispatched","speech_observed","failed","natural_response"].includes(state)&&isSubstantivePitch(text))set("superseded");}
  };
 }
 // Greetings are not substantive evidence. This only controls opening suppression / context inclusion,
 // not acceptance of a proposal or classification of its quality.
-export function isSubstantivePitch(text:string){const t=text.trim();return !!t&&!/^(?:hi|hey|hello|good morning|good afternoon|good evening)(?:[ ,]+(?:boss|there))?[.!?]*$/i.test(t);}
+export function isSubstantivePitch(text:string){const t=text.trim();return t.replace(/[.,!?…]/g,"").split(/\s+/).length>=3&&!/^(?:hi|hey|hello|good morning|good afternoon|good evening|um|uh|hmm|maybe|yes|no|okay|ok)(?:[ ,]+(?:boss|there|um|uh|maybe|okay|ok))*[.!?…]*$/i.test(t);}
 export function operationPhase(processing:string,capture:boolean){return processing==="initial_assessment"&&capture?"pitch_capture":processing==="initial_assessment"||processing==="final_assessment"?processing:null;}
 export function isScoring(processing:string,capture:boolean){return operationPhase(processing,capture)!==null&&!capture;}
 export function createPhaseDispatch(){
- const states=new Map<string,{attempts:number;pending:boolean;sentAt:number}>();
- return {async run(key:string,now:number,deadline:number,retryAfterMs:number,send:()=>Promise<void>){
+ const states=new Map<string,{attempts:number;pending:boolean;sentAt:number}>();let currentKey="";
+ return {supersede(key:string){currentKey=key;},async run(key:string,now:number,deadline:number,retryAfterMs:number,send:()=>Promise<void>){
+  if(currentKey&&key!==currentKey)return false;
   const op=states.get(key)??{attempts:0,pending:false,sentAt:0};states.set(key,op);
   if(op.pending||op.attempts>=2||now+2000>=deadline||op.attempts&&now-op.sentAt<retryAfterMs)return false;
   op.pending=true;op.attempts++;op.sentAt=now;
