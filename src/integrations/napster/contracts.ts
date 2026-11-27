@@ -2,7 +2,7 @@ import { z } from "zod";
 
 export const providerId=z.string().min(1).max(200).regex(/^[A-Za-z0-9_-]+$/);
 const text=z.string().min(1).max(16000);
-export const agentSchema=z.object({id:providerId,name:z.string(),companionId:providerId,mode:z.string().optional(),useWebSearch:z.boolean().optional(),disableIdleTimeout:z.boolean().optional(),voiceId:z.string().nullable().optional()});
+export const agentSchema=z.object({id:providerId,name:z.string(),companionId:providerId,mode:z.string().optional(),useWebSearch:z.boolean().optional(),disableIdleTimeout:z.boolean().optional(),voiceId:z.string().nullable().optional(),language:z.string().nullable().optional()});
 export const agentDetailSchema=agentSchema.extend({providerSettings:z.object({instructions:z.string().optional()}).passthrough().optional(),functions:z.array(providerId).optional()});
 export const agentListSchema=z.union([z.array(agentSchema),z.object({items:z.array(agentSchema),totalCount:z.number().optional()})]);
 export const connectionSchema=z.object({token:z.string().min(1).max(65536),connection:z.object({id:providerId})});
@@ -27,7 +27,7 @@ export function sessionValidationFields(input:unknown){
  const allowed=new Set(["id","status","cost","closedAt","startedAt","tags"]);
  return [...new Set(parsed.error.issues.map(i=>typeof i.path[0]==="string"&&allowed.has(i.path[0])?i.path[0]:"envelope"))];
 }
-export const researchSchema=z.object({claim:text,summary:text,sourceUrl:z.string().max(2048).nullable().optional(),sourceTitle:z.string().max(500).nullable().optional(),retrievedAt:z.iso.datetime().nullable().optional(),providerReference:providerId.nullable().optional()});
+export const researchSchema=z.object({claim:text,summary:text,sourceUrl:z.string().max(2048).nullable().optional(),sourceTitle:z.string().max(500).nullable().optional(),retrievedAt:z.iso.datetime().nullable().optional(),providerReference:providerId.nullable().optional(),rubricItemIds:z.array(z.uuid()).max(100).optional()});
 export function normalizeResearch(value:unknown){
  const x=researchSchema.parse(value);let sourceUrl:string|null=null;
  if(x.sourceUrl){try{const u=new URL(x.sourceUrl);if(["https:","http:"].includes(u.protocol)&&!u.username&&!u.password)sourceUrl=u.href;}catch{}}
@@ -49,22 +49,28 @@ export function validateAssessment(input:unknown,rubric:RubricContext,evidenceId
 const historyTimestamp=z.union([z.number().finite().nonnegative().max(253402300799),z.number().finite().min(1000000000000).max(253402300799000).transform(v=>v/1000),z.iso.datetime({offset:true}).transform(v=>Date.parse(v)/1000)]);
 const historyRole=z.enum(["user","agent","assistant","User","Agent","Assistant"]).transform(v=>v.toLowerCase()==="user"?"user" as const:"agent" as const);
 const historyItemId=z.string().min(1).max(200).regex(/^[A-Za-z0-9_-]+$/);
-const historyMessage=z.object({role:historyRole,text:z.string().trim().min(1).max(16000),interrupted:z.boolean().optional()});
-const historyItem=z.object({type:z.string().optional(),id:historyItemId.optional(),itemId:historyItemId.optional(),item_id:historyItemId.optional(),timestamp:historyTimestamp,role:z.string().optional(),text:z.string().optional(),message:z.unknown().optional(),interrupted:z.boolean().optional()}).passthrough();
+const historyMessage=z.object({role:historyRole,text:z.string().min(1).max(16000).refine(v=>v.trim().length>0),interrupted:z.boolean().optional()});
+const historyItem=z.object({type:z.string().nullish(),id:historyItemId.nullish(),itemId:historyItemId.nullish(),item_id:historyItemId.nullish(),timestamp:historyTimestamp,role:z.string().nullish(),text:z.string().nullish(),message:z.unknown().optional(),interrupted:z.boolean().nullish()}).passthrough();
 const historyEnvelope=z.object({items:z.array(z.unknown()).max(10000),totalCount:z.number().int().nonnegative().optional(),filteredCount:z.number().int().nonnegative().optional(),pageIndex:z.number().int().nonnegative().optional(),pageSize:z.number().int().positive().optional()});
 export type HistoryTurn={role:"agent"|"user";text:string;timestamp:number;providerItemId?:string;interrupted?:boolean};
-export type HistoryResult={items:HistoryTurn[];unsupported:number;invalidMessages:number;toolEvents:number};
+export type HistoryResult={items:HistoryTurn[];unsupported:number;invalidMessages:number;toolEvents:number;controlEvents?:number};
 export const historyPageSchema=historyEnvelope;
 export function normalizeHistoryItems(values:unknown[]):HistoryResult{
  if(values.length>10000)throw Error("History limit exceeded");
- const result:HistoryResult={items:[],unsupported:0,invalidMessages:0,toolEvents:0};
+ const result:HistoryResult={items:[],unsupported:0,invalidMessages:0,toolEvents:0,controlEvents:0};
  const seen=new Map<string,string>();
  for(const raw of values){
+  // /items is a discriminated union. A tool record can include message:null or unrelated fields.
+  const envelope=z.object({type:z.string().nullish(),timestamp:historyTimestamp}).passthrough().safeParse(raw);
+  if(envelope.success&&/^(?:toolcall|tool_call|toolresult|tool_result|functioncall|function_call)$/i.test(envelope.data.type??"")){result.toolEvents++;continue;}
   const parsed=historyItem.safeParse(raw);
   if(!parsed.success){result.invalidMessages++;continue;}
-  const x=parsed.data;const hasMessage=x.message!==undefined||x.role!==undefined||x.text!==undefined;
+  const x=parsed.data;const hasMessage=x.message!=null||x.role!=null||x.text!=null;
   if(!hasMessage){if(/tool|function/i.test(x.type??""))result.toolEvents++;else result.unsupported++;continue;}
-  const m=historyMessage.safeParse(x.message??{role:x.role,text:x.text,interrupted:x.interrupted});
+  const rawMessage=x.message??{role:x.role,text:x.text,interrupted:x.interrupted??undefined};
+  const control=z.object({role:z.string(),text:z.string().nullable().optional()}).safeParse(rawMessage);
+  if(control.success&&control.data.role.toLowerCase()==="system"){result.controlEvents=(result.controlEvents??0)+1;continue;}
+  const m=historyMessage.safeParse(rawMessage);
   if(!m.success){result.invalidMessages++;continue;}
   const providerItemId=x.id??x.itemId??x.item_id;
   const turn:HistoryTurn={role:m.data.role,text:m.data.text,timestamp:x.timestamp,...(providerItemId?{providerItemId}:{}),...(m.data.interrupted!==undefined?{interrupted:m.data.interrupted}:{})};
@@ -77,5 +83,5 @@ export function normalizeHistoryItems(values:unknown[]):HistoryResult{
 }
 export function parseConversation(value:unknown){
  const parsed=historyEnvelope.safeParse(value);if(!parsed.success)return null;
- try{const v=normalizeHistoryItems(parsed.data.items);if(v.invalidMessages||v.unsupported||v.toolEvents)return null;return {items:v.items};}catch{return null;}
+ try{const v=normalizeHistoryItems(parsed.data.items);if(v.invalidMessages||v.unsupported)return null;return {items:v.items};}catch{return null;}
 }

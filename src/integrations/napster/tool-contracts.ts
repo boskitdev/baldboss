@@ -4,7 +4,7 @@ const text=z.string().min(1).max(16000),ids=z.array(z.uuid()).max(100);
 const noArgs=z.object({}).strict();
 export const toolRegistry={
  get_session_state:noArgs,get_evaluation_rubric:noArgs,
- update_context:z.object({key:z.string().min(1).max(100),value:text}).strict(),
+ update_context:z.object({key:z.string().min(1).max(140),value:text,state:z.enum(["missing","collected","researching","unknown","not_applicable"]).optional()}).strict(),
  record_evidence:researchSchema.strict(),
  request_stage_transition:z.object({reason:text,proposal:z.object({summary:text,fields:z.record(z.string(),text)}).strict().optional()}).strict(),
  request_stage_extension:z.object({reason:text}).strict(),

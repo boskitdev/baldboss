@@ -8,6 +8,7 @@ import {freezePitch,freezeRevision,enterImprovement,enterVerdict} from "./lifecy
 import {finalizeReport} from "@/modules/reports/report.server";
 import {endControlledSession} from "./connection.server";
 import {proposalSchema} from "@/modules/evaluation/engine";
+import {clockPolicy,meetingTiming,activeLimit} from "./meeting-clock";
 import {reservationPolicy} from "./admission";
 // Only authenticated scheduler ingress invokes this worker. Absolute stop is a separate job.
 export async function runStageWatchdog(job:DeadlineJob){
@@ -17,11 +18,13 @@ export async function runStageWatchdog(job:DeadlineJob){
  if(!s||!live||live.generation!==job.generation||live.deadline!==job.deadline||s.budgetPool!=="reserve"||(s.configSnapshot as {providerMode?:string}).providerMode!=="napster"||s.reconciledAt)return;
  if(Date.now()>=job.deadline*1000){await endControlledSession(s.id,"absolute_deadline",undefined,{sessionId:job.sessionId,generation:job.generation,deadline:job.deadline});return;}
  if(s.status==="ending"||s.status==="disconnected"){await endControlledSession(s.id,"watchdog_reconcile");return;}
- if((s.configSnapshot as {supervisedMode?:string}).supervisedMode==="smoke"&&job.tickAt===job.deadline-15){await endControlledSession(s.id,"supervised_smoke_stop");return;}
+ const clock=clockPolicy(s.configSnapshot),timing=meetingTiming(s.contextState);
+ if(clock&&timing){if(job.tickAt===Math.ceil(Date.parse(timing.setupDeadlineAt)/1000)){if(s.status==="pending"||s.status==="active"&&!(s.contextState as {activeProtection?:boolean}).activeProtection)await endControlledSession(s.id,"setup_deadline");return;}if(timing.activeDeadlineAt&&job.tickAt===Math.ceil(Date.parse(timing.activeDeadlineAt)/1000)){await endControlledSession(s.id,"active_meeting_deadline");return;}}
+ if(!clock&&(s.configSnapshot as {supervisedMode?:string}).supervisedMode==="smoke"&&job.tickAt===job.deadline-15){await endControlledSession(s.id,"supervised_smoke_stop");return;}
  if(s.status==="active"){
   const boundary=stageBoundaryJob(s);if(!boundary||boundary.tickAt!==job.tickAt)return;
   const p=reservationPolicy.parse((s.configSnapshot as {reservationPolicy:unknown}).reservationPolicy);
-  const reserveAt=s.expiresAt.getTime()-p.finalizationReserveSeconds*1000;
+  const reserveAt=activeLimit(s).getTime()-p.finalizationReserveSeconds*1000;
   const now=Date.now(),key="watchdog:"+s.rowVersion;
   if(s.currentStage==="verdict"&&s.stageDeadlineAt&&s.stageDeadlineAt.getTime()<=now){await endControlledSession(s.id,"verdict_deadline");return;}
   if(s.processingState==="initial_assessment"){

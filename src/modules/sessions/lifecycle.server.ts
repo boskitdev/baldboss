@@ -4,6 +4,7 @@ import {z} from "zod";
 import {withDatabase} from "@/integrations/database/transaction.server";
 import {sessions,sessionEvents,sessionMessages,proposalRevisions,assessments,contributions,researchFindings,evaluationReports,users,appConfig} from "@/integrations/database/schema";
 import {proposalSchema,applyAcceptedChanges,runtimeRubricSchema} from "@/modules/evaluation/engine";
+import {activeLimit} from "./meeting-clock";
 import {isSmoke,supervisedAccess,supervisedSnapshotAllowed} from "./controlled-policy";
 import {stageBoundaryJob} from "@/integrations/scheduler/qstash";
 import {publishAccounted} from "@/integrations/scheduler/accounting.server";
@@ -18,14 +19,14 @@ async function locked(tx:Tx,owner:string,id:string,version:number,key:string){
  const [s]=await tx.select().from(sessions).where(and(eq(sessions.id,id),eq(sessions.userId,owner))).for("update");if(!s)throw Error("Session unavailable");
  const [event]=await tx.select().from(sessionEvents).where(and(eq(sessionEvents.sessionId,id),eq(sessionEvents.idempotencyKey,key)));
  if(event)throw Error("Operation already applied");
- if(s.rowVersion!==version||s.status!=="active"||s.expiresAt<=new Date())throw Error("Session unavailable or stale");
+ if(s.rowVersion!==version||s.status!=="active"||activeLimit(s)<=new Date())throw Error("Session unavailable or stale");
  return s;
 }
 async function event(tx:Tx,s:Session,key:string,type:string,patch:Partial<typeof sessions.$inferInsert>,payload:Record<string,unknown>={}){
  const now=new Date();await tx.insert(sessionEvents).values({sessionId:s.id,sequence:s.nextTimelineSequence,eventType:type,stage:patch.currentStage??s.currentStage,processingState:patch.processingState??s.processingState,payload,idempotencyKey:key,occurredAt:now});
  const [r]=await tx.update(sessions).set({...patch,rowVersion:s.rowVersion+1,nextTimelineSequence:s.nextTimelineSequence+1n,updatedAt:now}).where(eq(sessions.id,s.id)).returning();return r;
 }
-function deadline(s:Session,seconds:number,keepReserve=false){const cap=s.expiresAt.getTime()-(keepReserve?snapshot(s).reservationPolicy.finalizationReserveSeconds*1000:0);return new Date(Math.min(cap,Date.now()+seconds*1000));}
+function deadline(s:Session,seconds:number,keepReserve=false){const cap=activeLimit(s).getTime()-(keepReserve?snapshot(s).reservationPolicy.finalizationReserveSeconds*1000:0);return new Date(Math.min(cap,Date.now()+seconds*1000));}
 function idle(s:Session,stage:"pitch"|"improvement"|"verdict"){if(s.currentStage!==stage||s.processingState!=="idle")throw Error("Illegal stage transition");}
 function withinStage(s:Session){if(!s.stageDeadlineAt||s.stageDeadlineAt<=new Date())throw Error("Stage deadline elapsed");}
 export async function activateIsolatedFixture(owner:string,id:string){
@@ -79,7 +80,8 @@ export async function freezeRevision(owner:string,id:string,version:number,key:s
 export async function recordResearch(owner:string,id:string,version:number,key:string,input:unknown){
  const v=normalizeResearch(input);
  return withDatabase(db=>db.transaction(async tx=>{const s=await locked(tx,owner,id,version,key);if(s.processingState!=="idle"||s.currentStage==="verdict")throw Error("Research not allowed");withinStage(s);
- const [r]=await tx.insert(researchFindings).values({sessionId:id,stage:s.currentStage,claim:v.claim,summary:v.summary,sourceUrl:v.sourceUrl,sourceTitle:v.sourceTitle,retrievedAt:v.retrievedAt?new Date(v.retrievedAt):null,providerReference:v.providerReference,verificationStatus:v.verificationStatus,idempotencyKey:key}).returning();
+ const related=[...new Set(v.rubricItemIds??[])];if(related.some(item=>!snapshot(s).rubric.items.some(i=>i.id===item)))throw Error("Unknown evidence criterion");
+ const [r]=await tx.insert(researchFindings).values({sessionId:id,stage:s.currentStage,relatedRubricItemIds:related,claim:v.claim,summary:v.summary,sourceUrl:v.sourceUrl,sourceTitle:v.sourceTitle,retrievedAt:v.retrievedAt?new Date(v.retrievedAt):null,providerReference:v.providerReference,verificationStatus:v.verificationStatus,idempotencyKey:key}).returning();
  return event(tx,s,key,"research_completed",{}, {findingId:r.id});
  }));
 }
@@ -104,12 +106,13 @@ export async function enterVerdict(owner:string,id:string,version:number,key:str
 }
 export async function markEnding(owner:string,id:string,version:number,key:string){return withDatabase(db=>db.transaction(async tx=>{const s=await locked(tx,owner,id,version,key);return event(tx,s,key,"session_ending",{status:"ending",processingState:"finalizing",terminationReason:"user_requested"});}));}
 
-export async function updateContext(owner:string,id:string,version:number,key:string,fieldKey:string,value:string){
+export async function updateContext(owner:string,id:string,version:number,key:string,fieldKey:string,value:string,contextStatus:"missing"|"collected"|"researching"|"unknown"|"not_applicable"="collected"){
  const valid=z.string().trim().min(1).max(16000).parse(value);
  return withDatabase(db=>db.transaction(async tx=>{const s=await locked(tx,owner,id,version,key);if(s.processingState!=="idle"||s.currentStage==="verdict")throw Error("Context update unavailable");withinStage(s);
  const rubric=snapshot(s).rubric,known=rubric.items.flatMap(i=>z.array(z.object({key:z.string()})).parse(i.requiredContext).map(c=>i.id+":"+c.key));if(!known.includes(fieldKey))throw Error("Unknown context field");
- const context=z.object({collected:z.record(z.string(),z.string()).optional()}).passthrough().parse(s.contextState);
- return event(tx,s,key,"context_updated",{contextState:{...context,collected:{...context.collected,[fieldKey]:valid}}},{fieldKey});
+ const context=z.object({collected:z.record(z.string(),z.string()).optional(),contextStatuses:z.record(z.string(),z.object({state:z.enum(["missing","collected","researching","unknown","not_applicable"]),note:z.string()})).optional()}).passthrough().parse(s.contextState);
+ const collected={...context.collected};if(contextStatus==="collected")collected[fieldKey]=valid;else delete collected[fieldKey];
+ return event(tx,s,key,"context_updated",{contextState:{...context,collected,contextStatuses:{...context.contextStatuses,[fieldKey]:{state:contextStatus,note:valid}}}},{fieldKey,state:contextStatus});
  }));
 }
 // User-only extension inside an already reserved absolute deadline. No extra spend authorization.
@@ -117,7 +120,7 @@ export async function extendPitch(owner:string,id:string,version:number,key:stri
  const result=await withDatabase(db=>db.transaction(async tx=>{const s=await locked(tx,owner,id,version,key);idle(s,"pitch");withinStage(s);const p=snapshot(s);
  if(s.pitchExtensions>=p.meetingPolicy.pitchMaxExtensions||!s.stageDeadlineAt)throw Error("Extension limit");
  const next=new Date(s.stageDeadlineAt.getTime()+p.meetingPolicy.pitchExtensionSeconds*1000);
- if(next.getTime()+p.reservationPolicy.finalizationReserveSeconds*1000>s.expiresAt.getTime())throw Error("Insufficient finalization reserve");
+ if(next.getTime()+p.reservationPolicy.finalizationReserveSeconds*1000>activeLimit(s).getTime())throw Error("Insufficient finalization reserve");
  // Actual provider lifetime extension is unavailable until verified. Fixture can test the arithmetic only.
  if(isSmoke(s.configSnapshot))throw Error("Smoke test cannot extend");
  if(p.providerMode!=="isolated-test"){const [g]=await tx.select().from(appConfig).where(eq(appConfig.id,"global"));const [u]=await tx.select().from(users).where(eq(users.id,owner));if(!u||!supervisedAccess(g?.usagePolicy,u.clerkUserId,s.bossId,process.env.BALDBOSS_TEST_CLERK_IDS)||!supervisedSnapshotAllowed(s.configSnapshot,g?.usagePolicy,u.clerkUserId,s.bossId,process.env.BALDBOSS_TEST_CLERK_IDS))throw Error("Provider deadline extension not authorized");}

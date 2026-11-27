@@ -6,7 +6,8 @@ import {appConfig,users,bosses,rubrics,rubricVersions,rubricItems,criterionVersi
 import {buildBossSnapshot} from "@/modules/bosses/configuration";
 import {runtimeRubricSchema} from "@/modules/evaluation/engine";
 import {calculateReservation,reservationPolicy,settlementDeltas,unfinishedStatuses,type ReservationPolicy} from "./admission";
-import {controlledReady,readSupervised,supervisedReservation,reserveBudgetAvailable,SUPERVISED_RISK_REVISION,SMOKE_SECONDS} from "./controlled-policy";
+import {controlledReady,readSupervised,activeReservation,reserveBudgetAvailable,SUPERVISED_RISK_REVISION} from "./controlled-policy";
+import {newClock,setupTiming} from "./meeting-clock";
 import {schedulerLedger,reserveScheduler} from "@/integrations/scheduler/accounting";
 import {schedulerCeiling} from "@/integrations/scheduler/accounting.server";
 import {napsterCapabilities} from "@/integrations/napster/capabilities";
@@ -20,7 +21,7 @@ async function reserve(ownerId:string,input:unknown,policy:ReservationPolicy|nul
  const [u]=await tx.select().from(users).where(eq(users.id,ownerId)).for("update");if(!u||u.status!=="active")throw Error("Account unavailable");
  const supervised=controlled?readSupervised(g.usagePolicy):null;
  if(controlled&&(!supervised||!controlledReady(g.usagePolicy,u.clerkUserId,v.bossId)))throw Error("Controlled test admission unavailable");
- const actualPolicy=supervised?supervisedReservation(supervised.mode,process.env.BALDBOSS_TEST_RESERVATION_POLICY):reservationPolicy.parse(policy);
+ const actualPolicy=supervised?activeReservation(supervised.mode,process.env.BALDBOSS_TEST_RESERVATION_POLICY):reservationPolicy.parse(policy);
 
  const [previous]=await tx.select().from(sessions).where(and(eq(sessions.userId,ownerId),eq(sessions.admissionKey,v.admissionKey))).for("update");
  if(previous){if(previous.bossId!==v.bossId||previous.initialBrief!==(v.brief??null))throw Error("Idempotency conflict");return previous;}
@@ -35,16 +36,20 @@ async function reserve(ownerId:string,input:unknown,policy:ReservationPolicy|nul
  const items=await tx.select({id:rubricItems.id,criterionId:rubricItems.criterionId,criterionVersionId:rubricItems.criterionVersionId,weightBps:rubricItems.weightBps,name:criterionVersions.name,evaluationInstructions:criterionVersions.evaluationInstructions,researchInstructions:criterionVersions.researchInstructions,requiredContext:criterionVersions.requiredContext,scoringBands:criterionVersions.scoringBands,evidencePolicy:criterionVersions.evidencePolicy}).from(rubricItems).innerJoin(criterionVersions,and(eq(criterionVersions.id,rubricItems.criterionVersionId),eq(criterionVersions.criterionId,rubricItems.criterionId))).where(and(eq(rubricItems.rubricVersionId,rv.id),eq(criterionVersions.status,"published"))).orderBy(rubricItems.sortOrder);
  const rubric=runtimeRubricSchema.parse({id:rv.id,name:rv.name,evaluationInstructions:rv.evaluationInstructions,items,verdictRules:rv.verdictRules,improvementStrategy:rv.improvementStrategy,reportConfig:rv.reportConfig});
  const [n]=await tx.select({value:count()}).from(sessions).where(inArray(sessions.status,[...unfinishedStatuses]));
- const {seconds,cost}=calculateReservation({available:u.grantedSeconds-u.chargedSeconds-u.reservedSeconds,budget:controlled?reserveBudgetAvailable(g.reserveBudgetMicrousd,g.reserveChargedMicrousd,g.reserveReservedMicrousd):g.publicBudgetMicrousd-g.publicChargedMicrousd-g.publicReservedMicrousd,unfinished:n.value,policy:actualPolicy});
- const now=new Date(),expiresAt=new Date(now.getTime()+(supervised?.mode==="smoke"?SMOKE_SECONDS:Math.min(seconds,actualPolicy.reserveSeconds))*1000);
+ const {seconds,cost:activeCost}=calculateReservation({available:u.grantedSeconds-u.chargedSeconds-u.reservedSeconds,budget:controlled?reserveBudgetAvailable(g.reserveBudgetMicrousd,g.reserveChargedMicrousd,g.reserveReservedMicrousd):g.publicBudgetMicrousd-g.publicChargedMicrousd-g.publicReservedMicrousd,unfinished:n.value,policy:actualPolicy});
+ const now=new Date(),clock=supervised?newClock(seconds):null;
+ const outerSeconds=clock?clock.setupSeconds+clock.activeSeconds+clock.outerReserveSeconds:Math.min(seconds,actualPolicy.reserveSeconds);
+ const cost=clock?BigInt(Math.ceil(outerSeconds/actualPolicy.billingGranularitySeconds)*actualPolicy.billingGranularitySeconds)*BigInt(actualPolicy.costMicrousdPerSecond):activeCost;
+ if(clock&&cost>reserveBudgetAvailable(g.reserveBudgetMicrousd,g.reserveChargedMicrousd,g.reserveReservedMicrousd))throw Error("Insufficient outer financial reserve");
+ const expiresAt=new Date(now.getTime()+outerSeconds*1000);
  const baseSnapshot=buildBossSnapshot(b,rubric,g.meetingPolicy);
  const pinnedUsage={...g.usagePolicy as Record<string,unknown>};delete pinnedUsage.schedulerAccounting;delete pinnedUsage.supervisedTest;delete pinnedUsage.liveExecution;delete pinnedUsage.stagingHandoff;
- const snapshot={...baseSnapshot,meetingPolicy:supervised?.mode==="smoke"?{...baseSnapshot.meetingPolicy,pitchMaxExtensions:0}:baseSnapshot.meetingPolicy,usagePolicy:pinnedUsage,reservationPolicy:actualPolicy,providerMode:fixture?"isolated-test":"napster",...(supervised?{supervisedMode:supervised.mode,supervisedRiskRevision:SUPERVISED_RISK_REVISION}:{})};
- const [s]=await tx.insert(sessions).values({userId:ownerId,bossId:b.id,rubricVersionId:rv.id,admissionKey:v.admissionKey,initialBrief:v.brief??null,configSnapshot:snapshot,reservedSeconds:seconds,reservedCostMicrousd:cost,budgetPool:controlled?"reserve":"public",expiresAt}).returning();
+ const snapshot={...baseSnapshot,meetingPolicy:supervised?.mode==="smoke"?{...baseSnapshot.meetingPolicy,pitchMaxExtensions:0}:baseSnapshot.meetingPolicy,usagePolicy:pinnedUsage,reservationPolicy:actualPolicy,providerMode:fixture?"isolated-test":"napster",...(supervised?{supervisedMode:supervised.mode,supervisedRiskRevision:SUPERVISED_RISK_REVISION,meetingClock:clock}:{})};
+ const [s]=await tx.insert(sessions).values({userId:ownerId,bossId:b.id,rubricVersionId:rv.id,admissionKey:v.admissionKey,initialBrief:v.brief??null,configSnapshot:snapshot,reservedSeconds:seconds,reservedCostMicrousd:cost,budgetPool:controlled?"reserve":"public",expiresAt,...(clock?{contextState:{meetingTiming:setupTiming(now,clock)}}:{})}).returning();
  await tx.insert(usageLedger).values({userId:ownerId,sessionId:s.id,entryType:"reserve",reservedDeltaSeconds:seconds,reservedDeltaMicrousd:cost,budgetPool:controlled?"reserve":"public",idempotencyKey:"reserve:"+s.id,reasonCode:"admission",reason:"Session reservation"});
  await tx.update(users).set({reservedSeconds:sql`${users.reservedSeconds}+${seconds}`,updatedAt:now}).where(eq(users.id,ownerId));
- const scheduler=controlled?reserveScheduler(schedulerLedger(g.usagePolicy),s.id,schedulerCeiling()):null;
- if(supervised)await tx.insert(auditLogs).values({actorUserId:ownerId,actorType:"system",action:"supervised-admission",resourceType:"session",resourceId:s.id,redactedChanges:{mode:supervised.mode,riskRevision:SUPERVISED_RISK_REVISION,intendedSeconds:supervised.mode==="smoke"?60:actualPolicy.reserveSeconds,reservedCostMicrousd:cost.toString()},outcome:"success"});
+ const scheduler=controlled?reserveScheduler(schedulerLedger(g.usagePolicy),s.id,schedulerCeiling(),clock?52:44):null;
+ if(supervised)await tx.insert(auditLogs).values({actorUserId:ownerId,actorType:"system",action:"supervised-admission",resourceType:"session",resourceId:s.id,redactedChanges:{mode:supervised.mode,riskRevision:SUPERVISED_RISK_REVISION,intendedSeconds:seconds,outerSeconds,reservedCostMicrousd:cost.toString()},outcome:"success"});
  await tx.update(appConfig).set(controlled?{usagePolicy:{...g.usagePolicy as object,schedulerAccounting:scheduler},reserveReservedMicrousd:sql`${appConfig.reserveReservedMicrousd}+${cost}`,updatedAt:now}:{publicReservedMicrousd:sql`${appConfig.publicReservedMicrousd}+${cost}`,updatedAt:now}).where(eq(appConfig.id,"global"));return s;
  }));
 }

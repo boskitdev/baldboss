@@ -5,14 +5,15 @@ import {createHash} from "node:crypto";
 import {assessmentSchema} from "@/integrations/napster/contracts";
 import { withDatabase } from "@/integrations/database/transaction.server";
 import { sessions,proposalRevisions,assessments,assessmentItems,researchFindings,sessionEvents,users } from "@/integrations/database/schema";
+import {activeLimit} from "../sessions/meeting-clock";
 import { evaluate,runtimeRubricSchema,proposalSchema } from "./engine";
 export async function persistAssessment(ownerId:string,sessionId:string,expectedVersion:number,input:unknown,invocationId?:string){
  const inputHash=invocationId?createHash("sha256").update(JSON.stringify(assessmentSchema.parse(input))).digest("hex"):null;
  return withDatabase(db=>db.transaction(async tx=>{
  const [u]=await tx.select().from(users).where(eq(users.id,z.uuid().parse(ownerId))).for("update");if(u?.status!=="active")throw Error("Account unavailable");
  const [s]=await tx.select().from(sessions).where(and(eq(sessions.id,z.uuid().parse(sessionId)),eq(sessions.userId,z.uuid().parse(ownerId)))).for("update");
- if(s&&invocationId&&s.status==="active"&&s.expiresAt>new Date()){const [prior]=await tx.select().from(sessionEvents).where(and(eq(sessionEvents.sessionId,s.id),eq(sessionEvents.providerEventId,invocationId)));if(prior){const p=prior.payload as {inputHash?:string;result?:ReturnType<typeof evaluate>};if(p.inputHash!==inputHash||!p.result)throw Error("Invocation conflict");return p.result;}}
- if(!s||s.status!=="active"||s.rowVersion!==expectedVersion||s.expiresAt<=new Date()||!s.processingDeadlineAt||s.processingDeadlineAt<=new Date())throw Error("Session unavailable or stale");
+ if(s&&invocationId&&s.status==="active"&&activeLimit(s)>new Date()){const [prior]=await tx.select().from(sessionEvents).where(and(eq(sessionEvents.sessionId,s.id),eq(sessionEvents.providerEventId,invocationId)));if(prior){const p=prior.payload as {inputHash?:string;result?:ReturnType<typeof evaluate>};if(p.inputHash!==inputHash||!p.result)throw Error("Invocation conflict");return p.result;}}
+ if(!s||s.status!=="active"||s.rowVersion!==expectedVersion||activeLimit(s)<=new Date()||!s.processingDeadlineAt||s.processingDeadlineAt<=new Date())throw Error("Session unavailable or stale");
  const phase=s.processingState==="initial_assessment"?"initial":s.processingState==="final_assessment"?"final":null;
  if(!phase||s.currentStage!==(phase==="initial"?"pitch":"improvement"))throw Error("Assessment not permitted");
  const snapshot=z.object({rubric:runtimeRubricSchema}).parse(s.configSnapshot);

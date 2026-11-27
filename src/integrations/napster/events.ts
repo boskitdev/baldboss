@@ -8,7 +8,7 @@ export function normalizeVoiceEvent(raw:unknown):VoiceEvent|null{
  const p=eventSchema.safeParse(raw);if(!p.success)return null;
  const {event,data}=p.data;
  if(event==="avatar_state_changed"&&(data?.state==="ready"||data?.state==="failed"))return {type:"connection",state:data.state};
- if(event==="speech_started")return {type:"speech",speaker:"user",state:"started",providerItemId:data?.item_id};
+ if(event==="speech_started"||event==="speech_ended"||event==="speech_stopped")return {type:"speech",speaker:"user",state:event==="speech_started"?"started":"ended",providerItemId:data?.item_id};
  if(event==="talk_state_changed"&&(data?.state==="started"||data?.state==="ended"||data?.state==="canceled"))return {type:"speech",speaker:"boss",state:data.state,providerItemId:data.talk_id};
  const m=data?.message;
  // Both SDK MessageAction values are browser observations. Neither is authoritative REST history.

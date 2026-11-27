@@ -3,7 +3,7 @@ import type { NapsterCompanionApiInstance } from "@touchcastllc/napster-companio
 import { connectionSchema } from "./contracts";
 import { createScopedEventSink,withTemporaryMicMute,type VoiceEvent } from "./events";
 export type BrowserSessionStatus="entry"|"loading"|"permissionPending"|"permissionDismissed"|"permissionBlocked"|"readyAudio"|"readyVideo"|"failed"|"disconnected";
-type Options={generationId:string;mountContainer:HTMLElement;getToken:()=>Promise<{token:string;connection:{id:string}}>;onConnectionId:(id:string)=>void;onInitialized?:()=>void;onAvatarReady?:()=>void;onEvent:(event:VoiceEvent)=>void;onStatus:(status:BrowserSessionStatus)=>void};
+type Options={generationId:string;mountContainer:HTMLElement;getToken:()=>Promise<{token:string;connection:{id:string}}>;onConnectionId:(id:string)=>void;onInitialized?:()=>void;onAvatarReady?:(ready:boolean)=>void;onEvent:(event:VoiceEvent)=>void;onStatus:(status:BrowserSessionStatus)=>void};
 // No admission route exists in Foundation/P0. The caller must supply a server-authorized, single-use token getter.
 export function createNapsterBrowserAdapter(options:Options){
  let instance:NapsterCompanionApiInstance|null=null,active=true,started=false,ready=false,tokenUsed=false;
@@ -24,7 +24,7 @@ export function createNapsterBrowserAdapter(options:Options){
     style:{view:"rectangle",accentColor:"#facc15"},
     features:{controls:{enabled:false},faceTracking:{enabled:false},screenShare:{enabled:false},pictureInPicture:{enabled:false}},
     onSessionStatusChange:status,
-    onAvatarReady:()=>{if(active)options.onAvatarReady?.();},
+    onAvatarReady:yes=>{if(active)options.onAvatarReady?.(yes!==false);},
     onData:raw=>sink.accept(options.generationId,raw),
     onError:()=>status("failed"),
     onDestroy:()=>{ready=false;status("disconnected");},
@@ -39,7 +39,7 @@ export function createNapsterBrowserAdapter(options:Options){
  async duringAssessment<T>(work:()=>Promise<T>){const mic=current();return withTemporaryMicMute(mic,work,()=>active&&instance===mic&&ready);},
  async sendUserText(text:string){if(!text.trim()||text.length>16000)throw Error("Invalid message");const {DataChannelMessageType}=await import("@touchcastllc/napster-companion-api");current().sendCommand({type:DataChannelMessageType.SEND_MESSAGE,data:{text,role:"user",trigger_response:true}});},
  // Application state only; provider context is not an authorization boundary.
- async sendAppContext(text:string,triggerResponse=false){if(!text.trim()||text.length>16000)throw Error("Invalid context");const {DataChannelMessageType}=await import("@touchcastllc/napster-companion-api");current().sendCommand({type:DataChannelMessageType.SEND_MESSAGE,data:{text,role:"system",trigger_response:triggerResponse}});},
+ async sendAppContext(text:string,triggerResponse=false){if(!text.trim()||text.length>16000)throw Error("Invalid context");const {DataChannelMessageType}=await import("@touchcastllc/napster-companion-api");current().sendCommand({type:DataChannelMessageType.SEND_MESSAGE,data:{text,role:"system",trigger_response:triggerResponse,delay:true}});},
  destroy(){if(!active)return;active=false;ready=false;sink.close();const previous=instance;instance=null;previous?.destroy();options.onStatus("disconnected");}
  };
 }

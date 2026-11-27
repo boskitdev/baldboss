@@ -1,5 +1,6 @@
 import {createHash,createHmac,timingSafeEqual} from "node:crypto";
 import {z} from "zod";
+import {clockPolicy,meetingTiming,activeLimit} from "@/modules/sessions/meeting-clock";
 export const deadlineJob=z.object({sessionId:z.uuid(),generation:z.uuid(),deadline:z.number().int().positive(),tickAt:z.number().int().positive().optional()}).strict().refine(j=>j.tickAt===undefined||j.tickAt<j.deadline,"Tick must precede absolute deadline");
 export type DeadlineJob=z.infer<typeof deadlineJob>;
 export function verifySchedulerSignature(signature:string,body:string,url:string,keys:string[],now=Math.floor(Date.now()/1000)){
@@ -36,9 +37,9 @@ export function stageBoundaryJob(s:{id:string;contextState:unknown;configSnapsho
  const smoke=(s.configSnapshot as {supervisedMode?:string}).supervisedMode==="smoke";
  if(s.status!=="active"&&!(smoke&&s.status==="pending"))return null;
  const live=z.object({generation:z.uuid(),deadline:z.number().int().positive()}).parse((s.contextState as {live?:unknown}).live);
- if(smoke)return deadlineJob.parse({sessionId:s.id,generation:live.generation,deadline:live.deadline,tickAt:live.deadline-15});
+ if(smoke){const timing=meetingTiming(s.contextState);const at=clockPolicy(s.configSnapshot)&&timing?Math.ceil(Date.parse(timing.activeDeadlineAt??timing.setupDeadlineAt)/1000):live.deadline-15;return deadlineJob.parse({sessionId:s.id,generation:live.generation,deadline:live.deadline,tickAt:at});}
  const reserve=z.object({reservationPolicy:z.object({finalizationReserveSeconds:z.number().int().positive()})}).parse(s.configSnapshot).reservationPolicy.finalizationReserveSeconds;
- const reserveAt=s.expiresAt.getTime()-reserve*1000;
+ const reserveAt=activeLimit(s).getTime()-reserve*1000;
  const processing=s.processingState==="initial_assessment"||s.processingState==="final_assessment";
  const at=processing?s.processingDeadlineAt:s.stageDeadlineAt;
  if(!at)throw Error("Missing stage boundary");

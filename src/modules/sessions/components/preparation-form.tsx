@@ -1,5 +1,5 @@
 "use client";
-import {useState,useRef} from "react";
+import {useEffect,useState,useRef} from "react";
 import {useRouter} from "next/navigation";
 import {startControlledMeeting} from "@/app/(protected)/meeting/actions";
 import Link from "next/link";
@@ -7,6 +7,7 @@ import {Textarea} from "@/common/components/ui/textarea";
 import {VoiceCheck} from "./voice-check";
 import {Button} from "@/common/components/ui/button";
 export function PreparationForm({bossId,controlled}:{bossId:string;controlled:boolean}){const router=useRouter(),admissionKey=useRef<string|null>(null),micBusy=useRef(false),startingRef=useRef(false),[busy,setBusy]=useState(false),[brief,setBrief]=useState(""),[consent,setConsent]=useState(false),[starting,setStarting]=useState(false),[error,setError]=useState("");
+ useEffect(()=>{if(controlled)void import("@touchcastllc/napster-companion-api").catch(()=>{});},[controlled]);
  async function start(){if(!controlled||!consent||startingRef.current||micBusy.current)return;startingRef.current=true;micBusy.current=true;setStarting(true);setError("");try{admissionKey.current??=crypto.randomUUID();const r=await startControlledMeeting({bossId,brief,admissionKey:admissionKey.current});if(r.id)router.push("/meeting/"+r.id);else setError(r.error??"Admission unavailable");}catch{setError("Admission failed. Check your meeting history before retrying.");}finally{startingRef.current=false;micBusy.current=false;setStarting(false);}}
  return <div className="space-y-4"><label htmlFor="brief" className="block">Optional proposal brief</label><Textarea id="brief" value={brief} onChange={e=>setBrief(e.target.value)} maxLength={16000} rows={5} placeholder="What idea would you like to evaluate?" aria-describedby="brief-note"/><p id="brief-note" className="text-sm text-zinc-400">The brief is sent only after authorized admission and connection creation.</p>
  <VoiceCheck busyRef={micBusy} onBusy={setBusy} disabled={starting}/>

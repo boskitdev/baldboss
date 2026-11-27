@@ -82,8 +82,7 @@ it("settles a bound closed session even when optional transcript is null or uses
   const t=vi.fn(async()=>Response.json({...core,conversation,closeReason:{unknown:true}}));
   const s=await createNapsterReadClient("key",t).terminateAndInspect("abc");
   expect(verifiedSettlement(s,"abc","bound")).toEqual({startedAt:1795767699,closedAt:1795767745,cost:0.0583});
-  expect(s.conversation).toBeUndefined();expect(t).toHaveBeenCalledTimes(1);
-  if(conversation!==null)expect(s.historyIssue).toBe("invalid_history");
+  if(conversation?.items?.[0]?.role==="system"){expect(s.conversation?.items).toEqual([]);expect(s.historyIssue).toBeUndefined();}else{expect(s.conversation).toBeUndefined();if(conversation!==null)expect(s.historyIssue).toBe("invalid_history");}expect(t).toHaveBeenCalledTimes(1);
  }
 });
 it("does not relax core provider identity, cost, time or tag checks",()=>{

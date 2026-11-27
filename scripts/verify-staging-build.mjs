@@ -74,6 +74,9 @@ console.log("BALDBOSS_STAGE_PROVIDER "+JSON.stringify({inventory,open:0,attached
 // Explicit one-session historical maintenance authorized by owner; no fixture writes or financial changes.
 if(["invalid_history","not_available"].includes(known.history_status)){const importResult=spawnSync(process.execPath,["--conditions=react-server","--import","tsx","scripts/recover-known-smoke-history.ts"],{stdio:"inherit",env:e,timeout:65000});if(importResult.status!==0)throw Error("Historical transcript import failed");}
 
+const maintained=spawnSync(process.execPath,["--conditions=react-server","--import","tsx","scripts/maintain-meeting-runtime.ts"],{stdio:"inherit",env:e,timeout:120000});
+if(maintained.status!==0)throw Error("Runtime configuration maintenance failed");
+
 const q=new URL(e.QSTASH_URL??"https://qstash.upstash.io");if(q.protocol!=="https:"||!/^qstash(?:-[a-z0-9-]+)?\.upstash\.io$/.test(q.hostname)||q.username||q.password||q.port||q.search||q.hash||q.pathname!=="/")throw Error("Invalid scheduler origin");
 const qr=await fetch(q.origin+"/v2/schedules",{headers:{Authorization:"Bearer "+e.QSTASH_TOKEN},redirect:"error",signal:AbortSignal.timeout(10000)});
 if(!qr.ok)throw Error("Scheduler preflight HTTP "+qr.status);

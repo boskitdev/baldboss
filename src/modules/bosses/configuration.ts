@@ -7,7 +7,7 @@ export function inspectAgent(boss:{napsterAgentId:string;avatarRef:string|null;p
  const a=agentDetailSchema.parse(raw);
  if(a.id!==boss.napsterAgentId||boss.avatarRef&&boss.avatarRef!==a.companionId)throw Error("Provider mapping mismatch");
  const matches=a.providerSettings?.instructions===boss.personaInstructions&&a.useWebSearch===boss.researchConfig.enabled&&a.mode==="conversation"&&a.disableIdleTimeout===false&&!!a.voiceId;
- return {avatarRef:a.companionId,researchConfig:{enabled:boss.researchConfig.enabled,providerSearchEnabled:a.useWebSearch??null,verifiedMapping:true,syncStatus:matches?"matched":"not-synchronized",providerVoiceId:a.voiceId??null,providerMode:a.mode??null}};
+ return {avatarRef:a.companionId,researchConfig:{enabled:boss.researchConfig.enabled,providerSearchEnabled:a.useWebSearch??null,verifiedMapping:true,syncStatus:matches?"matched":"not-synchronized",providerVoiceId:a.voiceId??null,providerMode:a.mode??null,...(a.language?{providerLanguage:a.language}:{}),...(a.providerSettings?.turnDetection?{providerTurnDetection:a.providerSettings.turnDetection}:{}),...(a.providerSettings?.noiseReduction?{providerNoiseReduction:a.providerSettings.noiseReduction}:{})}};
 }
 export function buildBossSnapshot(b:BossConfiguration,rubric:unknown,globalMeeting:unknown){
  const pinned=runtimeRubricSchema.parse(rubric);if(pinned.id!==b.rubricVersionId)throw Error("Assigned rubric mismatch");

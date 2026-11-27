@@ -1,6 +1,7 @@
 import {z} from "zod";
 import {stagingActivated,STAGING_BOSS} from "./execution-policy";
 import {reservationPolicy} from "./admission";
+import {INTEGRATION_ACTIVE_SECONDS} from "./meeting-clock";
 export const CONTROLLED_TEST_CEILING=30000000n;
 export const SMOKE_SECONDS=60,SMOKE_STOP_SECONDS=45;
 export const SUPERVISED_RISK_REVISION="owner-2026-11-27-promotional-credits";
@@ -21,6 +22,7 @@ export function supervisedReservation(mode:SupervisedMode,raw?:string){
  if(mode==="smoke")return reservationPolicy.parse({...base,minimumStartSeconds:SMOKE_SECONDS,finalizationReserveSeconds:15,reserveSeconds:SMOKE_SECONDS,billingGranularitySeconds:Math.min(base.billingGranularitySeconds,60),maxConcurrent:1});
  return base;
 }
+export function activeReservation(mode:SupervisedMode,raw?:string){const base=supervisedReservation(mode,raw);return mode==="smoke"?reservationPolicy.parse({...base,minimumStartSeconds:INTEGRATION_ACTIVE_SECONDS,reserveSeconds:INTEGRATION_ACTIVE_SECONDS,finalizationReserveSeconds:15}):base;}
 export function reserveBudgetAvailable(budget:bigint,charged:bigint,reserved:bigint){const cap=budget<CONTROLLED_TEST_CEILING?budget:CONTROLLED_TEST_CEILING;return cap-charged-reserved;}
 export function controlledInfrastructureReady(){return !!(process.env.NAPSTER_API&&process.env.BALDBOSS_TOOL_CALLBACK_SECRET&&process.env.QSTASH_TOKEN&&process.env.QSTASH_CURRENT_SIGNING_KEY&&process.env.QSTASH_NEXT_SIGNING_KEY&&process.env.BALDBOSS_DEADLINE_URL&&process.env.BALDBOSS_CALLBACK_AUTOMATION_SECRET);}
 export function controlledReady(usage?:unknown,clerkId?:string,bossId?:string){return stagingActivated(usage)&&bossId===STAGING_BOSS&&controlledInfrastructureReady()&&!!clerkId&&!!bossId&&supervisedAccess(usage,clerkId,bossId,process.env.BALDBOSS_TEST_CLERK_IDS);}
