@@ -2,7 +2,7 @@ import "server-only";
 import {eq} from "drizzle-orm";
 import {withDatabase} from "@/integrations/database/transaction.server";
 import {appConfig,sessions} from "@/integrations/database/schema";
-import {schedulerLedger,claimOperation,acknowledge,observeAttempt,reconcileOperation,terminal,type SchedulerLedger} from "./accounting";
+import {schedulerLedger,claimOperation,acknowledge,observeAttempt,reconcileOperation,terminal,recoverPublishedId,inspectTerminalLogs,operationKey,type SchedulerLedger} from "./accounting";
 import {scheduleDeadline,schedulerConfig,stageBoundaryJob,schedulerLabel,type DeadlineJob} from "./qstash";
 type Db=Parameters<Parameters<typeof withDatabase>[0]>[0];type Tx=Parameters<Parameters<Db["transaction"]>[0]>[0];
 export function schedulerCeiling(){return Number(process.env.BALDBOSS_QSTASH_MESSAGE_CEILING??500);}
@@ -24,23 +24,17 @@ async function request(path:string,method="GET"){const token=process.env.QSTASH_
 export async function reconcileSchedulerOperations(){
  if(process.env.VERCEL_ENV!=="production")throw Error("Production scheduler only");
  const snapshot=await withDatabase(async db=>{const [g]=await db.select().from(appConfig).where(eq(appConfig.id,"global"));return schedulerLedger(g?.usagePolicy);});
- const pending=Object.values(snapshot.allocations).flatMap(a=>Object.values(a.operations)).filter(o=>!terminal(o.state)).slice(0,3);
+ const pending=Object.values(snapshot.allocations).flatMap(a=>Object.values(a.operations)).filter(o=>!terminal(o.state)).sort((a,b)=>(a.checkedAt??0)-(b.checkedAt??0)).slice(0,3);
  let resolved=0;
  for(const o of pending){
   let id=o.messageId;try{
-   if(!id){const r=await request("/v2/logs?label="+encodeURIComponent(schedulerLabel(o.job)));if(!r.ok)continue;const data=await r.json(),events=data.events??data.logs;if(!Array.isArray(events)||data.cursor)continue;const ids=[...new Set<string>(events.filter((e:{state?:string;messageId?:string})=>e.state==="CREATED"&&typeof e.messageId==="string").map((e:{messageId:string})=>e.messageId))];if(ids.length!==1)continue;id=ids[0];const recovered=id;await mutateScheduler(l=>acknowledge(l,o.job,recovered));}
+   if(!id){const response=await request("/v2/logs?label="+encodeURIComponent(schedulerLabel(o.job)));if(!response.ok)continue;const recovered=recoverPublishedId(await response.json());if(!recovered)continue;id=recovered;await mutateScheduler(l=>acknowledge(l,o.job,recovered));}
    const [s]=await withDatabase(db=>db.select().from(sessions).where(eq(sessions.id,o.job.sessionId)));
    const obsolete=!!s?.reconciledAt||!!(s?.status==="active"&&o.job.tickAt!==undefined&&stageBoundaryJob(s)?.tickAt!==o.job.tickAt);
    if(obsolete&&o.state!=="cancel_requested"){const r=await request("/v2/messages/"+encodeURIComponent(id),"DELETE");if(r.ok||r.status===404)await mutateScheduler(l=>{const a=l.allocations[o.job.sessionId];const current=Object.values(a?.operations??{}).find(x=>x.messageId===id);if(current&&!terminal(current.state))current.state="cancel_requested";});}
-   const r=await request("/v2/logs?messageId="+encodeURIComponent(id));if(!r.ok)continue;const data=await r.json(),events=data.events??data.logs;if(!Array.isArray(events)||data.cursor)continue;
-   const rows=events.filter((e:{messageId?:string})=>e.messageId===id);
-   const end=rows.find((e:{state?:string})=>["DELIVERED","FAILED","CANCELLED"].includes(e.state??""));if(!end)continue;
-   // An entire retained lifecycle including CREATED is required; missing evidence keeps the full reservation.
-   if(!rows.some((e:{state?:string})=>e.state==="CREATED"))continue;
-   const times=rows.filter((e:{state?:string})=>e.state==="ACTIVE").map((e:{time?:number;timestamp?:number})=>e.time??e.timestamp);if(times.some((t:unknown)=>typeof t!=="number"||!Number.isFinite(t)))continue;const attempts=new Set(times).size;
-   if(end.state!=="CANCELLED"&&attempts===0)continue;
-   await mutateScheduler(l=>reconcileOperation(l,o.job,id,end.state==="DELIVERED"?"delivered":end.state==="FAILED"?"failed":"cancelled",attempts));resolved++;
-  }catch{/* keep uncertain capacity; no republish or cancellation credit */}
+   if(!id)continue;const messageId=id;const response=await request("/v2/logs?messageId="+encodeURIComponent(messageId));if(!response.ok)continue;const evidence=inspectTerminalLogs(await response.json(),messageId);if(!evidence)continue;
+   await mutateScheduler(l=>reconcileOperation(l,o.job,messageId,evidence.state,evidence.attempts));resolved++;
+  }catch{/* keep uncertain capacity; no republish or cancellation credit */}finally{try{await mutateScheduler(l=>{const current=l.allocations[o.job.sessionId]?.operations[operationKey(o.job)];if(current&&!terminal(current.state))current.checkedAt=Date.now();});}catch{/* preserve reservation */}}
  }
  return {checked:pending.length,resolved};
 }

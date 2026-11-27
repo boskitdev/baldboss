@@ -5,6 +5,7 @@ import {z} from "zod";
 import {withDatabase} from "@/integrations/database/transaction.server";
 import {appConfig,sessions,users,usageLedger,sessionMessages,sessionEvents} from "@/integrations/database/schema";
 import {getNapsterReadClient} from "@/integrations/napster/client.server";
+import {verifyClearProviderInventory} from "@/integrations/napster/inventory";
 import {planFinalHistory} from "./final-history";
 import {isSettled,sessionSchema} from "@/integrations/napster/contracts";
 import {deadlineJob,stageBoundaryJob,type DeadlineJob} from "@/integrations/scheduler/qstash";
@@ -14,7 +15,7 @@ import {getPinnedAgentId} from "@/modules/bosses/configuration";
 import {meetingPolicySchema} from "@/config/policies";
 import {runtimeRubricSchema} from "@/modules/evaluation/engine";
 import {finalizeReport} from "@/modules/reports/report.server";
-import {authorizedTestIdentity,controlledReady} from "./controlled-policy";
+import {controlledReady,supervisedSnapshotAllowed,isSmoke} from "./controlled-policy";
 import {reservationPolicy,unfinishedStatuses} from "./admission";
 type Session=typeof sessions.$inferSelect;
 type Db=Parameters<Parameters<typeof withDatabase>[0]>[0];type Tx=Parameters<Parameters<Db["transaction"]>[0]>[0];
@@ -50,33 +51,38 @@ async function settle(id:string,connectionId:string|null,actualSeconds:number,co
  }));
 }
 export async function issueControlledConnection(owner:string,id:string){
- if(!controlledReady())throw Error("Controlled live safety prerequisites unavailable");
- const claim=await withDatabase(db=>db.transaction(async tx=>{const {g,u,s}=await locked(tx,id,owner);if((g.usagePolicy as {controlledTestEnabled?:boolean}).controlledTestEnabled!==true||u.status!=="active"||!authorizedTestIdentity(u.clerkUserId,process.env.BALDBOSS_TEST_CLERK_IDS)||s.status!=="pending"||s.expiresAt.getTime()-Date.now()<20000||state(s).success||s.providerConnectionId)throw Error("Connection already attempted or unavailable");
+ 
+ const claim=await withDatabase(db=>db.transaction(async tx=>{const {g,u,s}=await locked(tx,id,owner);if(!controlledReady(g.usagePolicy,u.clerkUserId,s.bossId)||!supervisedSnapshotAllowed(s.configSnapshot,g.usagePolicy,u.clerkUserId,s.bossId,process.env.BALDBOSS_TEST_CLERK_IDS)||u.status!=="active"||s.status!=="pending"||s.expiresAt.getTime()-Date.now()<20000||state(s).success||s.providerConnectionId)throw Error("Connection already attempted or unavailable");
  const job={sessionId:id,generation:randomUUID(),deadline:Math.floor(s.expiresAt.getTime()/1000)};
  await tx.update(sessions).set(livePatch(s,{generation:job.generation,deadline:job.deadline,phase:"scheduling"})).where(eq(sessions.id,id));return {s,job};}));
  let scheduleId:string;
- try{scheduleId=await publishAccounted(claim.job);}
+ try{
+  await assertProviderInventoryClear();
+  scheduleId=await publishAccounted(claim.job);
+  if(isSmoke(claim.s.configSnapshot)){const early={...claim.job,tickAt:claim.job.deadline-15};if(early.tickAt<=Math.floor(Date.now()/1000))throw Error("Smoke setup elapsed");await publishAccounted(early);}
+ }
  catch{await endControlledSession(id,"schedule_failed",owner);throw Error("Independent deadline unavailable");}
- const proceed=await withDatabase(db=>db.transaction(async tx=>{const {g,s,u}=await locked(tx,id,owner),p=state(s);if((g.usagePolicy as {controlledTestEnabled?:boolean}).controlledTestEnabled!==true||!p.success||p.data.generation!==claim.job.generation||p.data.phase!=="scheduling"||s.status!=="pending"||u.status!=="active"||!controlledReady()||s.expiresAt.getTime()-Date.now()<15000)return false;
+ const proceed=await withDatabase(db=>db.transaction(async tx=>{const {g,s,u}=await locked(tx,id,owner),p=state(s);if((g.usagePolicy as {controlledTestEnabled?:boolean}).controlledTestEnabled!==true||!p.success||p.data.generation!==claim.job.generation||p.data.phase!=="scheduling"||s.status!=="pending"||u.status!=="active"||!controlledReady(g.usagePolicy,u.clerkUserId,s.bossId)||!supervisedSnapshotAllowed(s.configSnapshot,g.usagePolicy,u.clerkUserId,s.bossId,process.env.BALDBOSS_TEST_CLERK_IDS)||s.expiresAt.getTime()-Date.now()<(isSmoke(s.configSnapshot)?25000:15000))return false;
  await tx.update(sessions).set(livePatch(s,{...p.data,phase:"creating",scheduleId})).where(eq(sessions.id,id));return true;}));
  if(!proceed){await endControlledSession(id,"admission_cancelled",owner);throw Error("Connection cancelled");}
  const snapshot=z.object({boss:z.object({persona:z.string(),avatarRef:z.string().nullable(),voiceId:z.string().nullable(),research:z.object({enabled:z.boolean()})}),rubric:runtimeRubricSchema,meetingPolicy:meetingPolicySchema}).parse(claim.s.configSnapshot);
  let grant;
  try{const api=getNapsterReadClient();const agent=await api.getAgent(getPinnedAgentId(claim.s.configSnapshot));if(agent.providerSettings?.instructions!==snapshot.boss.persona||agent.companionId!==snapshot.boss.avatarRef||agent.voiceId!==snapshot.boss.voiceId||agent.useWebSearch!==snapshot.boss.research.enabled||agent.disableIdleTimeout!==false||agent.mode!=="conversation")throw Error("Provider drift");
  // The provider receives only meeting context, never private account identifiers. Memory key intentionally omitted.
- grant=await api.createConnection(agent.id,id,{rubric:snapshot.rubric,meetingPolicy:snapshot.meetingPolicy,proposalBrief:claim.s.initialBrief??"",instruction:"Use the supplied rubric; never invent scores or evidence. Await application-confirmed stage transitions."});
+ grant=await api.createConnection(agent.id,id,{rubric:snapshot.rubric,meetingPolicy:snapshot.meetingPolicy,proposalBrief:claim.s.initialBrief??"",instruction:isSmoke(claim.s.configSnapshot)?"Supervised smoke test only: introduce yourself, respond to the user, call get_session_state and get_evaluation_rubric, do not start an assessment or request an extension.":"Use the supplied rubric; never invent scores or evidence. Await application-confirmed stage transitions."});
  }catch{await withDatabase(db=>db.transaction(async tx=>{const {s}=await locked(tx,id,owner),p=state(s);if(p.success&&p.data.generation===claim.job.generation&&!s.reconciledAt)await tx.update(sessions).set({...livePatch(s,{...p.data,phase:"unknown"}),status:"ending",terminationReason:"provider_creation_unresolved"}).where(eq(sessions.id,id));}));throw Error("Provider connection unresolved; no retry permitted");}
  const deliver=await withDatabase(db=>db.transaction(async tx=>{const {g,s,u}=await locked(tx,id,owner),p=state(s);if(!p.success||p.data.generation!==claim.job.generation||s.reconciledAt||s.providerConnectionId&&s.providerConnectionId!==grant.connection.id)throw Error("Provider binding conflict");
- const allowed=(g.usagePolicy as {controlledTestEnabled?:boolean}).controlledTestEnabled===true&&s.status==="pending"&&u.status==="active"&&s.expiresAt.getTime()>Date.now()+5000&&controlledReady();
+ const allowed=controlledReady(g.usagePolicy,u.clerkUserId,s.bossId)&&supervisedSnapshotAllowed(s.configSnapshot,g.usagePolicy,u.clerkUserId,s.bossId,process.env.BALDBOSS_TEST_CLERK_IDS)&&s.status==="pending"&&u.status==="active"&&s.expiresAt.getTime()>Date.now()+5000;
  await tx.update(sessions).set({...livePatch(s,{...p.data,phase:"bound"}),providerConnectionId:grant.connection.id,providerSessionId:grant.connection.id,status:allowed?"pending":"ending"}).where(eq(sessions.id,id));return allowed;}));
  if(!deliver){await endControlledSession(id,"connection_cancelled",owner);throw Error("Connection deadline elapsed");}return grant;
 }
 export async function confirmControlledReady(owner:string,id:string){
- const prior=await withDatabase(db=>db.transaction(async tx=>{const {s,u,g}=await locked(tx,id,owner);if((g.usagePolicy as {controlledTestEnabled?:boolean}).controlledTestEnabled!==true||u.status!=="active"||!s.providerConnectionId||s.status!=="pending"||s.expiresAt<=new Date())throw Error("Connection unavailable");return s;}));
+ const prior=await withDatabase(db=>db.transaction(async tx=>{const {s,u,g}=await locked(tx,id,owner);if(!controlledReady(g.usagePolicy,u.clerkUserId,s.bossId)||!supervisedSnapshotAllowed(s.configSnapshot,g.usagePolicy,u.clerkUserId,s.bossId,process.env.BALDBOSS_TEST_CLERK_IDS)||u.status!=="active"||!s.providerConnectionId||s.status!=="pending"||s.expiresAt<=new Date())throw Error("Connection unavailable");return s;}));
  const p=await getNapsterReadClient().getSession(prior.providerConnectionId!);if(p.status!=="started"||p.tags?.baldbossSession!==id)throw Error("Provider not ready");
- const job=await withDatabase(db=>db.transaction(async tx=>{const {s,u}=await locked(tx,id,owner);if(u.status!=="active"||s.status!=="pending"||s.providerConnectionId!==p.id||s.expiresAt<=new Date())throw Error("Connection unavailable");const policy=meetingPolicySchema.parse((s.configSnapshot as {meetingPolicy:unknown}).meetingPolicy);const stageDeadlineAt=new Date(Math.min(s.expiresAt.getTime()-reservationPolicy.parse((s.configSnapshot as {reservationPolicy:unknown}).reservationPolicy).finalizationReserveSeconds*1000,Date.now()+policy.pitchSeconds*1000));const job=stageBoundaryJob({...s,status:"active",stageDeadlineAt});await tx.update(sessions).set({status:"active",startedAt:new Date(),stageDeadlineAt,rowVersion:s.rowVersion+1}).where(eq(sessions.id,id));return job;}));
- if(job)await publishAccounted(job);
+ const job=await withDatabase(db=>db.transaction(async tx=>{const {s,u,g}=await locked(tx,id,owner);if(!controlledReady(g.usagePolicy,u.clerkUserId,s.bossId)||u.status!=="active"||s.status!=="pending"||s.providerConnectionId!==p.id||s.expiresAt<=new Date())throw Error("Connection unavailable");const policy=meetingPolicySchema.parse((s.configSnapshot as {meetingPolicy:unknown}).meetingPolicy);const stageDeadlineAt=isSmoke(s.configSnapshot)?new Date(s.expiresAt.getTime()-15000):new Date(Math.min(s.expiresAt.getTime()-reservationPolicy.parse((s.configSnapshot as {reservationPolicy:unknown}).reservationPolicy).finalizationReserveSeconds*1000,Date.now()+policy.pitchSeconds*1000));const job=stageBoundaryJob({...s,status:"active",stageDeadlineAt});await tx.update(sessions).set({status:"active",startedAt:new Date(),stageDeadlineAt,rowVersion:s.rowVersion+1}).where(eq(sessions.id,id));return job;}));
+ if(job&&!isSmoke(prior.configSnapshot)){try{await publishAccounted(job);}catch{await endControlledSession(id,"stage_schedule_failed",owner);throw Error("Stage scheduler unavailable");}}
 }
+export async function assertProviderInventoryClear(exceptClosedId?:string){const api=getNapsterReadClient();return verifyClearProviderInventory(page=>api.listSessions(page),exceptClosedId);}
 async function findOrphan(id:string){const api=getNapsterReadClient(),matches:string[]=[];for(let page=0;page<20;page++){const result=await api.listSessions(page);for(const p of result.items)if(p.tags?.baldbossSession===id)matches.push(p.id);if(result.items.length<100){if(matches.length!==1)throw Error("Orphan identity unresolved");return matches[0];}}throw Error("Provider inventory incomplete");}
 export async function endControlledSession(id:string,reason:string,owner?:string,job?:DeadlineJob){
  z.uuid().parse(id);if(job){deadlineJob.parse(job);if(job.tickAt!==undefined)throw Error("Not an absolute deadline job");}
@@ -92,9 +98,10 @@ export async function endControlledSession(id:string,reason:string,owner?:string
  if(!connection&&(!claim.p.success||claim.p.data.phase==="scheduling")){await settle(id,null,0,0n,null);return {resolved:true};}
  if(!connection){connection=await findOrphan(id);const recovered=connection;await withDatabase(db=>db.transaction(async tx=>{const {s}=await locked(tx,id);if(s.providerConnectionId&&s.providerConnectionId!==recovered||s.reconciledAt)throw Error("Orphan binding conflict");await tx.update(sessions).set({providerConnectionId:recovered,providerSessionId:recovered}).where(eq(sessions.id,id));}));}
  const observed=await getNapsterReadClient().terminateAndInspect(connection);
- if(!isSettled(observed)||observed.tags?.baldbossSession!==id||!observed.closedAt||typeof observed.cost!=="number"||typeof observed.startedAt!=="number"||observed.startedAt<=0||observed.closedAt<observed.startedAt)throw Error("Provider closure or duration unresolved");
+ if(!isSettled(observed)||observed.tags?.baldbossSession!==id||!observed.closedAt||typeof observed.cost!=="number"||((typeof observed.startedAt!=="number"||observed.startedAt<=0)?observed.cost!==0:observed.closedAt<observed.startedAt))throw Error("Provider closure or duration unresolved");
+ if((claim.s.configSnapshot as {supervisedMode?:unknown}).supervisedMode)await assertProviderInventoryClear(connection);
  const p=reservationPolicy.parse((claim.s.configSnapshot as {reservationPolicy:unknown}).reservationPolicy);
- const seconds=Math.ceil((observed.closedAt-observed.startedAt)/p.billingGranularitySeconds)*p.billingGranularitySeconds,cost=BigInt(Math.ceil(observed.cost*1000000));
+ const seconds=typeof observed.startedAt==="number"&&observed.startedAt>0?Math.ceil((observed.closedAt-observed.startedAt)/p.billingGranularitySeconds)*p.billingGranularitySeconds:0,cost=BigInt(Math.ceil(observed.cost*1000000));
  // Preserve a partial report without blocking settlement if the evaluation was interrupted.
  try{await finalizeReport(claim.s.userId,id);}catch{/* report remains unavailable */}
  await settle(id,connection,seconds,cost,new Date(observed.closedAt*1000),observed);return {resolved:true};

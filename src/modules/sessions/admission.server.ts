@@ -2,27 +2,31 @@ import "server-only";
 import {and,eq,inArray,sql,count} from "drizzle-orm";
 import {z} from "zod";
 import {withDatabase} from "@/integrations/database/transaction.server";
-import {appConfig,users,bosses,rubrics,rubricVersions,rubricItems,criterionVersions,sessions,usageLedger} from "@/integrations/database/schema";
+import {appConfig,users,bosses,rubrics,rubricVersions,rubricItems,criterionVersions,sessions,usageLedger,auditLogs} from "@/integrations/database/schema";
 import {buildBossSnapshot} from "@/modules/bosses/configuration";
 import {runtimeRubricSchema} from "@/modules/evaluation/engine";
 import {calculateReservation,reservationPolicy,settlementDeltas,unfinishedStatuses,type ReservationPolicy} from "./admission";
-import {controlledReady,controlledPolicy,authorizedTestIdentity,reserveBudgetAvailable} from "./controlled-policy";
+import {controlledReady,readSupervised,supervisedReservation,reserveBudgetAvailable,SUPERVISED_RISK_REVISION,SMOKE_SECONDS} from "./controlled-policy";
 import {schedulerLedger,reserveScheduler} from "@/integrations/scheduler/accounting";
 import {schedulerCeiling} from "@/integrations/scheduler/accounting.server";
 import {napsterCapabilities} from "@/integrations/napster/capabilities";
 const inputSchema=z.object({bossId:z.uuid(),admissionKey:z.string().min(16).max(128),brief:z.string().max(16000).optional()}).strict();
 function isolated(){return process.env.VERCEL_ENV==="preview"&&process.env.BALDBOSS_PREVIEW_ISOLATED==="1"&&process.env.BALDBOSS_RUN_DB_TESTS==="1";}
-async function reserve(ownerId:string,input:unknown,policy:ReservationPolicy,fixture:boolean,controlled=false){
- const v=inputSchema.parse(input);z.uuid().parse(ownerId);reservationPolicy.parse(policy);
+async function reserve(ownerId:string,input:unknown,policy:ReservationPolicy|null,fixture:boolean,controlled=false){
+ const v=inputSchema.parse(input);z.uuid().parse(ownerId);if(policy)reservationPolicy.parse(policy);
  return withDatabase(db=>db.transaction(async tx=>{
  const [g]=await tx.select().from(appConfig).where(eq(appConfig.id,"global")).for("update");
  if(!g||(!fixture&&!controlled&&(!g.liveEnabled||!napsterCapabilities.publicLiveReady)))throw Error("Live admission disabled");
  const [u]=await tx.select().from(users).where(eq(users.id,ownerId)).for("update");if(!u||u.status!=="active")throw Error("Account unavailable");
- if(controlled&&((g.usagePolicy as {controlledTestEnabled?:boolean}).controlledTestEnabled!==true||!controlledReady()||!authorizedTestIdentity(u.clerkUserId,process.env.BALDBOSS_TEST_CLERK_IDS)))throw Error("Controlled test admission unavailable");
+ const supervised=controlled?readSupervised(g.usagePolicy):null;
+ if(controlled&&(!supervised||!controlledReady(g.usagePolicy,u.clerkUserId,v.bossId)))throw Error("Controlled test admission unavailable");
+ const actualPolicy=supervised?supervisedReservation(supervised.mode,process.env.BALDBOSS_TEST_RESERVATION_POLICY):reservationPolicy.parse(policy);
+
  const [previous]=await tx.select().from(sessions).where(and(eq(sessions.userId,ownerId),eq(sessions.admissionKey,v.admissionKey))).for("update");
  if(previous){if(previous.bossId!==v.bossId||previous.initialBrief!==(v.brief??null))throw Error("Idempotency conflict");return previous;}
+ if(controlled){const [unsettled]=await tx.select({id:sessions.id}).from(sessions).where(and(eq(sessions.budgetPool,"reserve"),sql`${sessions.reconciledAt} IS NULL`)).limit(1);if(unsettled)throw Error("Previous controlled session unresolved");}
  const [active]=await tx.select({id:sessions.id}).from(sessions).where(and(eq(sessions.userId,ownerId),inArray(sessions.status,[...unfinishedStatuses]))).limit(1);if(active)throw Error("Unfinished session exists");
- const [b]=await tx.select().from(bosses).where(and(eq(bosses.id,v.bossId),eq(bosses.status,"published"))).for("share");if(!b||!b.rubricVersionId)throw Error("Published Boss required");
+ const [b]=await tx.select().from(bosses).where(and(eq(bosses.id,v.bossId),controlled?inArray(bosses.status,["draft","published"]):eq(bosses.status,"published"))).for("share");if(!b||!b.rubricVersionId)throw Error("Published Boss required");
  if(!fixture&&!controlled)throw Error("Provider deadline and rate-limit readiness unresolved");
  if(controlled&&(b.researchConfig as {syncStatus?:string}).syncStatus!=="matched")throw Error("Provider configuration not verified");
  const [r]=await tx.select().from(rubricVersions).innerJoin(rubrics,eq(rubrics.id,rubricVersions.rubricId)).where(and(eq(rubricVersions.id,b.rubricVersionId),eq(rubricVersions.status,"published"),eq(rubrics.status,"published")));
@@ -31,19 +35,22 @@ async function reserve(ownerId:string,input:unknown,policy:ReservationPolicy,fix
  const items=await tx.select({id:rubricItems.id,criterionId:rubricItems.criterionId,criterionVersionId:rubricItems.criterionVersionId,weightBps:rubricItems.weightBps,name:criterionVersions.name,evaluationInstructions:criterionVersions.evaluationInstructions,researchInstructions:criterionVersions.researchInstructions,requiredContext:criterionVersions.requiredContext,scoringBands:criterionVersions.scoringBands,evidencePolicy:criterionVersions.evidencePolicy}).from(rubricItems).innerJoin(criterionVersions,and(eq(criterionVersions.id,rubricItems.criterionVersionId),eq(criterionVersions.criterionId,rubricItems.criterionId))).where(and(eq(rubricItems.rubricVersionId,rv.id),eq(criterionVersions.status,"published"))).orderBy(rubricItems.sortOrder);
  const rubric=runtimeRubricSchema.parse({id:rv.id,name:rv.name,evaluationInstructions:rv.evaluationInstructions,items,verdictRules:rv.verdictRules,improvementStrategy:rv.improvementStrategy,reportConfig:rv.reportConfig});
  const [n]=await tx.select({value:count()}).from(sessions).where(inArray(sessions.status,[...unfinishedStatuses]));
- const {seconds,cost}=calculateReservation({available:u.grantedSeconds-u.chargedSeconds-u.reservedSeconds,budget:controlled?reserveBudgetAvailable(g.reserveBudgetMicrousd,g.reserveChargedMicrousd,g.reserveReservedMicrousd):g.publicBudgetMicrousd-g.publicChargedMicrousd-g.publicReservedMicrousd,unfinished:n.value,policy});
- const now=new Date(),expiresAt=new Date(now.getTime()+seconds*1000);
- const snapshot={...buildBossSnapshot(b,rubric,g.meetingPolicy),usagePolicy:g.usagePolicy,reservationPolicy:policy,providerMode:fixture?"isolated-test":"napster"};
+ const {seconds,cost}=calculateReservation({available:u.grantedSeconds-u.chargedSeconds-u.reservedSeconds,budget:controlled?reserveBudgetAvailable(g.reserveBudgetMicrousd,g.reserveChargedMicrousd,g.reserveReservedMicrousd):g.publicBudgetMicrousd-g.publicChargedMicrousd-g.publicReservedMicrousd,unfinished:n.value,policy:actualPolicy});
+ const now=new Date(),expiresAt=new Date(now.getTime()+(supervised?.mode==="smoke"?SMOKE_SECONDS:Math.min(seconds,actualPolicy.reserveSeconds))*1000);
+ const baseSnapshot=buildBossSnapshot(b,rubric,g.meetingPolicy);
+ const pinnedUsage={...g.usagePolicy as Record<string,unknown>};delete pinnedUsage.schedulerAccounting;delete pinnedUsage.supervisedTest;
+ const snapshot={...baseSnapshot,meetingPolicy:supervised?.mode==="smoke"?{...baseSnapshot.meetingPolicy,pitchMaxExtensions:0}:baseSnapshot.meetingPolicy,usagePolicy:pinnedUsage,reservationPolicy:actualPolicy,providerMode:fixture?"isolated-test":"napster",...(supervised?{supervisedMode:supervised.mode,supervisedRiskRevision:SUPERVISED_RISK_REVISION}:{})};
  const [s]=await tx.insert(sessions).values({userId:ownerId,bossId:b.id,rubricVersionId:rv.id,admissionKey:v.admissionKey,initialBrief:v.brief??null,configSnapshot:snapshot,reservedSeconds:seconds,reservedCostMicrousd:cost,budgetPool:controlled?"reserve":"public",expiresAt}).returning();
  await tx.insert(usageLedger).values({userId:ownerId,sessionId:s.id,entryType:"reserve",reservedDeltaSeconds:seconds,reservedDeltaMicrousd:cost,budgetPool:controlled?"reserve":"public",idempotencyKey:"reserve:"+s.id,reasonCode:"admission",reason:"Session reservation"});
  await tx.update(users).set({reservedSeconds:sql`${users.reservedSeconds}+${seconds}`,updatedAt:now}).where(eq(users.id,ownerId));
  const scheduler=controlled?reserveScheduler(schedulerLedger(g.usagePolicy),s.id,schedulerCeiling()):null;
+ if(supervised)await tx.insert(auditLogs).values({actorUserId:ownerId,actorType:"system",action:"supervised-admission",resourceType:"session",resourceId:s.id,redactedChanges:{mode:supervised.mode,riskRevision:SUPERVISED_RISK_REVISION,intendedSeconds:supervised.mode==="smoke"?60:actualPolicy.reserveSeconds,reservedCostMicrousd:cost.toString()},outcome:"success"});
  await tx.update(appConfig).set(controlled?{usagePolicy:{...g.usagePolicy as object,schedulerAccounting:scheduler},reserveReservedMicrousd:sql`${appConfig.reserveReservedMicrousd}+${cost}`,updatedAt:now}:{publicReservedMicrousd:sql`${appConfig.publicReservedMicrousd}+${cost}`,updatedAt:now}).where(eq(appConfig.id,"global"));return s;
  }));
 }
 // Public admission cannot be enabled by changing an environment variable or DB flag alone.
 export async function admitSession(ownerId:string,input:unknown){z.uuid().parse(ownerId);inputSchema.parse(input);throw Error("Live admission disabled: provider safety gate");}
-export async function reserveControlledSession(ownerId:string,input:unknown){if(!controlledReady())throw Error("Controlled live safety prerequisites unavailable");return reserve(ownerId,input,controlledPolicy(process.env.BALDBOSS_TEST_RESERVATION_POLICY),false,true);}
+export async function reserveControlledSession(ownerId:string,input:unknown){return reserve(ownerId,input,null,false,true);}
 // No route imports this test entry point; production always rejects it.
 export async function reserveIsolatedFixture(ownerId:string,input:unknown,policy:ReservationPolicy){if(!isolated())throw Error("Isolated test required");return reserve(ownerId,input,policy,true);}
 export async function settleIsolatedFixture(ownerId:string,sessionId:string,actual:{seconds:number;cost:bigint;closureConfirmed:boolean}){

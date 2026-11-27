@@ -2,9 +2,9 @@ import "server-only";
 import {and,eq,asc,sql} from "drizzle-orm";
 import {z} from "zod";
 import {withDatabase} from "@/integrations/database/transaction.server";
-import {sessions,sessionEvents,sessionMessages,proposalRevisions,assessments,contributions,researchFindings,evaluationReports,users} from "@/integrations/database/schema";
+import {sessions,sessionEvents,sessionMessages,proposalRevisions,assessments,contributions,researchFindings,evaluationReports,users,appConfig} from "@/integrations/database/schema";
 import {proposalSchema,applyAcceptedChanges,runtimeRubricSchema} from "@/modules/evaluation/engine";
-import {controlledReady} from "./controlled-policy";
+import {isSmoke,supervisedAccess,supervisedSnapshotAllowed} from "./controlled-policy";
 import {stageBoundaryJob} from "@/integrations/scheduler/qstash";
 import {publishAccounted} from "@/integrations/scheduler/accounting.server";
 import {normalizeResearch} from "@/integrations/napster/contracts";
@@ -34,19 +34,19 @@ export async function activateIsolatedFixture(owner:string,id:string){
 }
 export async function freezePitch(owner:string,id:string,version:number,key:string,proposal:unknown){
  const content=proposalSchema.parse(proposal);
- const result=await withDatabase(db=>db.transaction(async tx=>{const s=await locked(tx,owner,id,version,key);idle(s,"pitch");
+ const result=await withDatabase(db=>db.transaction(async tx=>{const s=await locked(tx,owner,id,version,key);if(isSmoke(s.configSnapshot))throw Error("Smoke test does not start evaluation");idle(s,"pitch");
  const evidence=await tx.select({id:researchFindings.id}).from(researchFindings).where(eq(researchFindings.sessionId,id));
  await tx.insert(proposalRevisions).values({sessionId:id,revisionNo:0,kind:"original",content,summary:content.summary,frozenAt:new Date(),timelineCutoff:s.nextTimelineSequence-1n});
  return event(tx,s,key,"processing_started",{processingState:"initial_assessment",processingDeadlineAt:deadline(s,snapshot(s).meetingPolicy.assessmentHardTimeoutSeconds),contextState:{...s.contextState as object,assessmentEvidenceIds:evidence.map(e=>e.id)}});
  }));
- const job=stageBoundaryJob(result);if(job)await publishAccounted(job);return result;
+ const job=stageBoundaryJob(result);if(job){try{await publishAccounted(job);}catch(e){if((result.configSnapshot as {supervisedMode?:unknown}).supervisedMode){const {endControlledSession}=await import("./connection.server");try{await endControlledSession(result.id,"stage_schedule_failed",owner);}catch{/* independent absolute deadline and retained reservation remain */}}throw e;}}return result;
 }
 export async function enterImprovement(owner:string,id:string,version:number,key:string){
  const result=await withDatabase(db=>db.transaction(async tx=>{const s=await locked(tx,owner,id,version,key);if(s.currentStage!=="pitch"||s.processingState!=="initial_assessment")throw Error("Illegal stage");
  const [a]=await tx.select().from(assessments).where(and(eq(assessments.sessionId,id),eq(assessments.phase,"initial")));if(a?.status!=="complete"||!a.finalizedAt)throw Error("Complete initial assessment required");
  return event(tx,s,key,"stage_entered",{currentStage:"improvement",processingState:"idle",processingDeadlineAt:null,stageDeadlineAt:deadline(s,snapshot(s).meetingPolicy.improvementSeconds,true)} );
  }));
- const job=stageBoundaryJob(result);if(job)await publishAccounted(job);return result;
+ const job=stageBoundaryJob(result);if(job){try{await publishAccounted(job);}catch(e){if((result.configSnapshot as {supervisedMode?:unknown}).supervisedMode){const {endControlledSession}=await import("./connection.server");try{await endControlledSession(result.id,"stage_schedule_failed",owner);}catch{/* independent absolute deadline and retained reservation remain */}}throw e;}}return result;
 }
 export async function proposeChange(owner:string,id:string,version:number,key:string,input:unknown){
  const v=z.object({fieldKey:z.string().regex(/^[a-zA-Z0-9_-]{1,100}$/),beforeValue:z.string().max(16000).nullable(),afterValue:z.string().min(1).max(16000),origin:z.enum(["user","boss","collaborative","research"]),kind:z.enum(["revision","late_clarification","research_correction"]),rubricItemIds:z.array(z.uuid()).max(100)}).strict().parse(input);
@@ -74,7 +74,7 @@ export async function freezeRevision(owner:string,id:string,version:number,key:s
  const evidence=await tx.select({id:researchFindings.id}).from(researchFindings).where(eq(researchFindings.sessionId,id));
  return event(tx,s,key,"processing_started",{processingState:"final_assessment",processingDeadlineAt:deadline(s,snapshot(s).meetingPolicy.assessmentHardTimeoutSeconds),contextState:{...s.contextState as object,assessmentEvidenceIds:evidence.map(e=>e.id)}});
  }));
- const job=stageBoundaryJob(result);if(job)await publishAccounted(job);return result;
+ const job=stageBoundaryJob(result);if(job){try{await publishAccounted(job);}catch(e){if((result.configSnapshot as {supervisedMode?:unknown}).supervisedMode){const {endControlledSession}=await import("./connection.server");try{await endControlledSession(result.id,"stage_schedule_failed",owner);}catch{/* independent absolute deadline and retained reservation remain */}}throw e;}}return result;
 }
 export async function recordResearch(owner:string,id:string,version:number,key:string,input:unknown){
  const v=normalizeResearch(input);
@@ -100,7 +100,7 @@ export async function enterVerdict(owner:string,id:string,version:number,key:str
  const [report]=await tx.select().from(evaluationReports).where(eq(evaluationReports.sessionId,id));if(!report)throw Error("Report must be finalized");
  return event(tx,s,key,"stage_entered",{currentStage:"verdict",processingState:"idle",processingDeadlineAt:null,stageDeadlineAt:deadline(s,snapshot(s).meetingPolicy.verdictSeconds)});
  }));
- const job=stageBoundaryJob(result);if(job)await publishAccounted(job);return result;
+ const job=stageBoundaryJob(result);if(job){try{await publishAccounted(job);}catch(e){if((result.configSnapshot as {supervisedMode?:unknown}).supervisedMode){const {endControlledSession}=await import("./connection.server");try{await endControlledSession(result.id,"stage_schedule_failed",owner);}catch{/* independent absolute deadline and retained reservation remain */}}throw e;}}return result;
 }
 export async function markEnding(owner:string,id:string,version:number,key:string){return withDatabase(db=>db.transaction(async tx=>{const s=await locked(tx,owner,id,version,key);return event(tx,s,key,"session_ending",{status:"ending",processingState:"finalizing",terminationReason:"user_requested"});}));}
 
@@ -119,10 +119,11 @@ export async function extendPitch(owner:string,id:string,version:number,key:stri
  const next=new Date(s.stageDeadlineAt.getTime()+p.meetingPolicy.pitchExtensionSeconds*1000);
  if(next.getTime()+p.reservationPolicy.finalizationReserveSeconds*1000>s.expiresAt.getTime())throw Error("Insufficient finalization reserve");
  // Actual provider lifetime extension is unavailable until verified. Fixture can test the arithmetic only.
- if(p.providerMode!=="isolated-test"&&!controlledReady())throw Error("Provider deadline extension not verified");
+ if(isSmoke(s.configSnapshot))throw Error("Smoke test cannot extend");
+ if(p.providerMode!=="isolated-test"){const [g]=await tx.select().from(appConfig).where(eq(appConfig.id,"global"));const [u]=await tx.select().from(users).where(eq(users.id,owner));if(!u||!supervisedAccess(g?.usagePolicy,u.clerkUserId,s.bossId,process.env.BALDBOSS_TEST_CLERK_IDS)||!supervisedSnapshotAllowed(s.configSnapshot,g?.usagePolicy,u.clerkUserId,s.bossId,process.env.BALDBOSS_TEST_CLERK_IDS))throw Error("Provider deadline extension not authorized");}
  return event(tx,s,key,"pitch_extended",{stageDeadlineAt:next,pitchExtensions:s.pitchExtensions+1});
  }));
- const job=stageBoundaryJob(result);if(job)await publishAccounted(job);return result;
+ const job=stageBoundaryJob(result);if(job){try{await publishAccounted(job);}catch(e){if((result.configSnapshot as {supervisedMode?:unknown}).supervisedMode){const {endControlledSession}=await import("./connection.server");try{await endControlledSession(result.id,"stage_schedule_failed",owner);}catch{/* independent absolute deadline and retained reservation remain */}}throw e;}}return result;
 }
 
  // A provider-generated proposal draft is a candidate, not an official snapshot or user confirmation.

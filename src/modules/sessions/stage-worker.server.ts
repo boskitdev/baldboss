@@ -17,6 +17,7 @@ export async function runStageWatchdog(job:DeadlineJob){
  if(!s||!live||live.generation!==job.generation||live.deadline!==job.deadline||s.budgetPool!=="reserve"||(s.configSnapshot as {providerMode?:string}).providerMode!=="napster"||s.reconciledAt)return;
  if(Date.now()>=job.deadline*1000){await endControlledSession(s.id,"absolute_deadline",undefined,{sessionId:job.sessionId,generation:job.generation,deadline:job.deadline});return;}
  if(s.status==="ending"||s.status==="disconnected"){await endControlledSession(s.id,"watchdog_reconcile");return;}
+ if((s.configSnapshot as {supervisedMode?:string}).supervisedMode==="smoke"&&job.tickAt===job.deadline-15){await endControlledSession(s.id,"supervised_smoke_stop");return;}
  if(s.status==="active"){
   const boundary=stageBoundaryJob(s);if(!boundary||boundary.tickAt!==job.tickAt)return;
   const p=reservationPolicy.parse((s.configSnapshot as {reservationPolicy:unknown}).reservationPolicy);

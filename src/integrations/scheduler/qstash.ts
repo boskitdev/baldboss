@@ -26,8 +26,11 @@ export function nextTick(job:DeadlineJob,now:number):DeadlineJob|null{const star
 
 // Calculate a single actual stage boundary; the separately published absolute job is never replaced.
 export function stageBoundaryJob(s:{id:string;contextState:unknown;configSnapshot:unknown;budgetPool:string;status:string;currentStage:string;processingState:string;stageDeadlineAt:Date|null;processingDeadlineAt:Date|null;expiresAt:Date}):DeadlineJob|null{
- if(s.status!=="active"||s.budgetPool!=="reserve"||(s.configSnapshot as {providerMode?:string}).providerMode!=="napster")return null;
+ if(s.budgetPool!=="reserve"||(s.configSnapshot as {providerMode?:string}).providerMode!=="napster")return null;
+ const smoke=(s.configSnapshot as {supervisedMode?:string}).supervisedMode==="smoke";
+ if(s.status!=="active"&&!(smoke&&s.status==="pending"))return null;
  const live=z.object({generation:z.uuid(),deadline:z.number().int().positive()}).parse((s.contextState as {live?:unknown}).live);
+ if(smoke)return deadlineJob.parse({sessionId:s.id,generation:live.generation,deadline:live.deadline,tickAt:live.deadline-15});
  const reserve=z.object({reservationPolicy:z.object({finalizationReserveSeconds:z.number().int().positive()})}).parse(s.configSnapshot).reservationPolicy.finalizationReserveSeconds;
  const reserveAt=s.expiresAt.getTime()-reserve*1000;
  const processing=s.processingState==="initial_assessment"||s.processingState==="final_assessment";

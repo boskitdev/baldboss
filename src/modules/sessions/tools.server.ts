@@ -2,7 +2,7 @@ import "server-only";
 import {and,eq,asc} from "drizzle-orm";
 import {z} from "zod";
 import {getDatabase} from "@/integrations/database/client.server";
-import {sessions,users,proposalRevisions,researchFindings,evaluationReports} from "@/integrations/database/schema";
+import {sessions,users,proposalRevisions,researchFindings,evaluationReports,auditLogs} from "@/integrations/database/schema";
 import {parseTool,toolRegistry} from "@/integrations/napster/tool-contracts";
 import {runtimeRubricSchema} from "@/modules/evaluation/engine";
 import {persistAssessment} from "@/modules/evaluation/persistence.server";
@@ -10,6 +10,7 @@ import {recordResearch,proposeChange,updateContext,storePitchCandidate} from "./
 import {getNapsterReadClient} from "@/integrations/napster/client.server";
 import {providerToolCall,normalizeProviderArguments} from "@/integrations/napster/tool-auth";
 import {enterImprovement,enterVerdict} from "./lifecycle.server";
+import {isSmoke} from "./controlled-policy";
 import {finalizeReport} from "@/modules/reports/report.server";
 type Binding={ownerId:string;sessionId:string;connectionId:string};
 // No public route calls this. A verified provider callback must resolve the binding server-side.
@@ -19,7 +20,9 @@ export async function executeBoundTool(binding:Binding,name:string,args:unknown,
  return dispatchBoundTool(binding,name,args,expectedVersion,invocationId,false);
 }
 // Only the dedicated authenticated provider route may call this entry point.
-export async function executeAuthenticatedProviderTool(raw:unknown){const call=providerToolCall.parse(raw),id=call.metadata.tags.baldbossSession;const db=getDatabase();const [s]=await db.select().from(sessions).where(eq(sessions.id,id));if(!s||!s.providerConnectionId||s.status!=="active"||s.budgetPool!=="reserve"||(s.configSnapshot as {providerMode?:string}).providerMode!=="napster"||s.expiresAt<=new Date())throw Error("Provider session unavailable");const observed=await getNapsterReadClient().getSession(s.providerConnectionId);if(observed.status!=="started"||observed.tags?.baldbossSession!==id)throw Error("Provider binding unverified");return dispatchBoundTool({ownerId:s.userId,sessionId:id,connectionId:s.providerConnectionId},call.name,normalizeProviderArguments(call.name,call.arguments),s.rowVersion,call.call_id,true);}
+export async function executeAuthenticatedProviderTool(raw:unknown){const started=Date.now(),call=providerToolCall.parse(raw),id=call.metadata.tags.baldbossSession;const db=getDatabase();const [s]=await db.select().from(sessions).where(eq(sessions.id,id));if(!s||!s.providerConnectionId||s.status!=="active"||s.budgetPool!=="reserve"||(s.configSnapshot as {providerMode?:string}).providerMode!=="napster"||s.expiresAt<=new Date())throw Error("Provider session unavailable");if(isSmoke(s.configSnapshot)&&!["get_session_state","get_evaluation_rubric"].includes(call.name))throw Error("Smoke test permits read-only provider tools");const observed=await getNapsterReadClient().getSession(s.providerConnectionId);if(observed.status!=="started"||observed.tags?.baldbossSession!==id)throw Error("Provider binding unverified");const result=await dispatchBoundTool({ownerId:s.userId,sessionId:id,connectionId:s.providerConnectionId},call.name,normalizeProviderArguments(call.name,call.arguments),s.rowVersion,call.call_id,true);
+ try{await db.insert(auditLogs).values({actorType:"system",action:"provider-tool-invoked",resourceType:"session",resourceId:id,requestId:call.call_id,redactedChanges:{name:call.name,connectionId:s.providerConnectionId,callbackElapsedMs:Date.now()-started},outcome:"success"});}catch{/* application action succeeded; evidence logging failure is not a reason to replay it */}
+ return result;}
 async function dispatchBoundTool(binding:Binding,name:string,args:unknown,expectedVersion:number,invocationId:string,trusted:boolean){
  z.uuid().parse(binding.ownerId);z.uuid().parse(binding.sessionId);z.string().min(1).max(100).parse(invocationId);
  const parsed=parseTool(name,args);const db=getDatabase();

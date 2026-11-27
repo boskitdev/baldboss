@@ -1,6 +1,6 @@
 // Explicit one-message external delivery probe; no paid provider connections or database mutations.
 if(process.env.VERCEL_ENV!=="preview"||process.env.VERCEL_GIT_COMMIT_REF!=="live-hardening"||process.env.BALDBOSS_PREVIEW_ISOLATED!=="1")throw Error("Isolated preview required");
-const url=process.env.BALDBOSS_DEADLINE_URL,q=new URL(process.env.QSTASH_URL),bypass=process.env.BALDBOSS_CALLBACK_AUTOMATION_SECRET;
+const url=process.env.BALDBOSS_DEADLINE_URL,q=new URL(process.env.QSTASH_URL);
 if(url!=="https://baldboss-git-live-hardening-boskit.vercel.app/api/internal/deadline"||q.protocol!=="https:"||!/^qstash(?:-[a-z0-9-]+)?\.upstash\.io$/.test(q.hostname)||q.username||q.password||q.port||q.search||q.hash||q.pathname!=="/")throw Error("Invalid configuration");
 const log=(label,data)=>console.log("BALDBOSS_DELIVERY "+label+" "+JSON.stringify(data));
 const token=process.env.QSTASH_TOKEN,auth={Authorization:"Bearer "+token};
