@@ -21,7 +21,8 @@
     "db:test": "vitest run tests/integration",
     "db:test:constraints": "node scripts/test-db-constraints.mjs",
     "foundation:verify:preview": "node scripts/verify-foundation-preview.mjs",
-    "check:exposure": "node scripts/check-exposure.mjs"
+    "check:exposure": "node scripts/check-exposure.mjs",
+    "prebuild": "if [ \"$VERCEL_ENV\" = preview ] && [ \"$BALDBOSS_PREVIEW_ISOLATED\" = 1 ] && [ \"$VERCEL_GIT_COMMIT_REF\" = live-hardening ]; then node scripts/verify-operational.mjs; fi"
   },
   "engines": {
     "node": ">=22"
