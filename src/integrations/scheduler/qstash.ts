@@ -37,3 +37,14 @@ export function stageBoundaryJob(s:{id:string;contextState:unknown;configSnapsho
  if(tickAt>=live.deadline)return null;
  return deadlineJob.parse({sessionId:s.id,generation:live.generation,deadline:live.deadline,tickAt});
 }
+
+// Conservative lifetime allocation until the actual account reset window is established.
+// Six normal boundaries (including absolute stop), up to configured extensions, and two recovery jobs.
+// Each job may consume initial delivery plus three retries. Keep 50 messages outside admission.
+export function schedulerAllowance(raw:string|undefined,admitted:number,extensions:number){
+ const ceiling=raw===undefined?500:Number(raw);
+ if(!Number.isSafeInteger(ceiling)||ceiling<50||ceiling>500||!Number.isSafeInteger(admitted)||admitted<0||!Number.isSafeInteger(extensions)||extensions<0||extensions>3)throw Error("Invalid scheduler allowance");
+ const perSession=4*(6+3+2); // fixed worst case across policy changes, 44
+ const remaining=Math.max(0,ceiling-50-admitted*perSession);
+ return {ceiling,perSession,remaining,canAdmit:remaining>=perSession,expectedJobs:6+extensions};
+}
