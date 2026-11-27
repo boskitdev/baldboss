@@ -25,6 +25,6 @@ export async function reportMeetingDiagnostic(id:string,connectionId:string,inpu
  await assertStagingRequest();
  const s=await requireSessionOwner(z.uuid().parse(id));
  if(s.budgetPool!=="reserve"||s.providerConnectionId!==z.string().regex(/^[A-Za-z0-9_-]{1,200}$/).parse(connectionId))throw Error("Diagnostic binding mismatch");
- const payload=z.object({marks:z.record(z.enum(["connect","bound","initialized","videoReady","avatarReady","mediaReady","contextDispatched","serverConfirmed","openingDispatched","firstUserSpeech","firstUserTranscript","firstBossSpeech","firstBossTranscript","endRequested","disconnect"]),z.number().int().positive().max(9999999999999)).optional(),kinds:z.array(z.object({kind:z.string().regex(/^[A-Za-z0-9_:-]{1,110}$/),count:z.number().int().min(1).max(100000)}).strict()).max(30)}).strict().parse(input);
+ const payload=z.object({marks:z.partialRecord(z.enum(["connect","bound","initialized","videoReady","avatarReady","mediaReady","contextDispatched","serverConfirmed","openingDispatched","firstUserSpeech","firstUserTranscript","firstBossSpeech","firstBossTranscript","endRequested","disconnect"]),z.number().int().positive().max(9999999999999)).optional(),kinds:z.array(z.object({kind:z.string().regex(/^[A-Za-z0-9_:-]{1,110}$/),count:z.number().int().min(1).max(100000)}).strict()).max(30)}).strict().parse(input);
  console.info("BALDBOSS_BROWSER_DIAGNOSTIC",JSON.stringify({sessionId:id,source:"browser_observation",...payload}));
 }
