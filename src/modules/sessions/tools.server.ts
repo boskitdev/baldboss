@@ -6,7 +6,7 @@ import {sessions,users,proposalRevisions,researchFindings} from "@/integrations/
 import {parseTool,toolRegistry} from "@/integrations/napster/tool-contracts";
 import {runtimeRubricSchema} from "@/modules/evaluation/engine";
 import {persistAssessment} from "@/modules/evaluation/persistence.server";
-import {recordResearch,proposeChange,updateContext} from "./lifecycle.server";
+import {recordResearch,proposeChange,updateContext,storePitchCandidate} from "./lifecycle.server";
 import {getNapsterReadClient} from "@/integrations/napster/client.server";
 import {providerToolCall} from "@/integrations/napster/tool-auth";
 import {enterImprovement,enterVerdict} from "./lifecycle.server";
@@ -34,7 +34,7 @@ async function dispatchBoundTool(binding:Binding,name:string,args:unknown,expect
  case "record_evidence":if(trusted&&!(s.configSnapshot as {boss?:{research?:{enabled?:boolean}}}).boss?.research?.enabled)throw Error("Research disabled");return {rowVersion:(await recordResearch(binding.ownerId,s.id,expectedVersion,key,parsed)).rowVersion};
  case "submit_assessment":{const result=await persistAssessment(binding.ownerId,s.id,expectedVersion,parsed,trusted?invocationId:undefined);if(trusted){const [fresh]=await db.select().from(sessions).where(eq(sessions.id,s.id));if(result.phase==="initial"&&result.status==="complete"&&fresh.processingState==="initial_assessment")await enterImprovement(binding.ownerId,s.id,fresh.rowVersion,"assessment-transition:"+invocationId);else if(result.phase==="final"&&fresh.processingState==="final_assessment"){await finalizeReport(binding.ownerId,s.id);await enterVerdict(binding.ownerId,s.id,fresh.rowVersion,"assessment-transition:"+invocationId);}}return result;}
  case "propose_change":{const v=toolRegistry.propose_change.parse(parsed);const r=await proposeChange(binding.ownerId,s.id,expectedVersion,key,{fieldKey:v.fieldKey,beforeValue:v.before,afterValue:v.after,origin:"boss",kind:"revision",rubricItemIds:v.rubricItemIds});return {contributionId:r.contribution.id,rowVersion:r.session.rowVersion};}
- case "request_stage_transition":return {accepted:false,reason:"Server must freeze proposal and evidence before transition"};
+ case "request_stage_transition":{const v=toolRegistry.request_stage_transition.parse(parsed);if(trusted&&v.proposal&&s.currentStage==="pitch"&&s.processingState==="idle"){const next=await storePitchCandidate(binding.ownerId,s.id,expectedVersion,key,v.proposal);return {accepted:false,candidateStored:true,rowVersion:next.rowVersion,reason:"Candidate saved. Wait for user-confirmed freeze or server deadline."};}return {accepted:false,reason:"Server must freeze proposal and evidence before transition"};}
  case "request_stage_extension":case "resolve_change":throw Error("Explicit user action required");
  case "finalize_review":return {reportId:(await finalizeReport(binding.ownerId,s.id)).id};
  case "focus_review_panel":{const v=toolRegistry.focus_review_panel.parse(parsed);if(!rubric.items.some(i=>i.id===v.rubricItemId))throw Error("Foreign rubric item");return {rubricItemId:v.rubricItemId};}

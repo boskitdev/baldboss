@@ -38,10 +38,10 @@ export async function freezePitch(owner:string,id:string,version:number,key:stri
  return event(tx,s,key,"processing_started",{processingState:"initial_assessment",processingDeadlineAt:deadline(s,snapshot(s).meetingPolicy.assessmentHardTimeoutSeconds),contextState:{...s.contextState as object,assessmentEvidenceIds:evidence.map(e=>e.id)}});
  }));
 }
-export async function enterImprovement(owner:string,id:string,version:number,key:string,afterTimeout=false){
+export async function enterImprovement(owner:string,id:string,version:number,key:string){
  return withDatabase(db=>db.transaction(async tx=>{const s=await locked(tx,owner,id,version,key);if(s.currentStage!=="pitch"||s.processingState!=="initial_assessment")throw Error("Illegal stage");
- const [a]=await tx.select().from(assessments).where(and(eq(assessments.sessionId,id),eq(assessments.phase,"initial")));if(a?.status!=="complete"||!a.finalizedAt){if(!afterTimeout||!s.processingDeadlineAt||s.processingDeadlineAt>new Date())throw Error("Complete initial assessment required");}
- return event(tx,s,key,"stage_entered",{currentStage:"improvement",processingState:"idle",processingDeadlineAt:null,stageDeadlineAt:deadline(s,snapshot(s).meetingPolicy.improvementSeconds,true)},{assessmentTimedOut:afterTimeout});
+ const [a]=await tx.select().from(assessments).where(and(eq(assessments.sessionId,id),eq(assessments.phase,"initial")));if(a?.status!=="complete"||!a.finalizedAt)throw Error("Complete initial assessment required");
+ return event(tx,s,key,"stage_entered",{currentStage:"improvement",processingState:"idle",processingDeadlineAt:null,stageDeadlineAt:deadline(s,snapshot(s).meetingPolicy.improvementSeconds,true)} );
  }));
 }
 export async function proposeChange(owner:string,id:string,version:number,key:string,input:unknown){
@@ -117,3 +117,11 @@ export async function extendPitch(owner:string,id:string,version:number,key:stri
  return event(tx,s,key,"pitch_extended",{stageDeadlineAt:next,pitchExtensions:s.pitchExtensions+1});
  }));
 }
+
+ // A provider-generated proposal draft is a candidate, not an official snapshot or user confirmation.
+ export async function storePitchCandidate(owner:string,id:string,version:number,key:string,input:unknown){
+  const candidate=proposalSchema.parse(input);
+  return withDatabase(db=>db.transaction(async tx=>{const s=await locked(tx,owner,id,version,key);idle(s,"pitch");withinStage(s);
+   return event(tx,s,key,"proposal_candidate_received",{contextState:{...s.contextState as object,pitchCandidate:candidate}},{candidateSource:"provider_summary"});
+  }));
+ }

@@ -1,13 +1,13 @@
 import "server-only";
-import {eq} from "drizzle-orm";
+import {eq,and} from "drizzle-orm";
 import {getDatabase} from "@/integrations/database/client.server";
-import {sessions} from "@/integrations/database/schema";
+import {sessions,assessments} from "@/integrations/database/schema";
 import {getNapsterReadClient} from "@/integrations/napster/client.server";
 import {nextTick,scheduleDeadline,schedulerConfig,type DeadlineJob} from "@/integrations/scheduler/qstash";
 import {freezePitch,freezeRevision,enterImprovement,enterVerdict} from "./lifecycle.server";
 import {finalizeReport} from "@/modules/reports/report.server";
 import {endControlledSession} from "./connection.server";
-import {pitchFromHistory} from "./final-history";
+import {proposalSchema} from "@/modules/evaluation/engine";
 import {reservationPolicy} from "./admission";
 // Only authenticated scheduler ingress invokes this worker. Absolute stop is a separate job.
 export async function runStageWatchdog(job:DeadlineJob){
@@ -22,17 +22,23 @@ export async function runStageWatchdog(job:DeadlineJob){
   const reserveAt=s.expiresAt.getTime()-p.finalizationReserveSeconds*1000;
   const now=Date.now(),key="watchdog:"+s.rowVersion;
   if(s.currentStage==="verdict"&&s.stageDeadlineAt&&s.stageDeadlineAt.getTime()<=now){await endControlledSession(s.id,"verdict_deadline");return;}
-  if(s.processingState==="initial_assessment"&&s.processingDeadlineAt&&s.processingDeadlineAt.getTime()<=now){
-   if(now>=reserveAt){await endControlledSession(s.id,"initial_assessment_timeout");return;}
-   await enterImprovement(s.userId,s.id,s.rowVersion,key,true);
-  }else if(s.processingState==="final_assessment"&&s.processingDeadlineAt&&s.processingDeadlineAt.getTime()<=now){
-   await finalizeReport(s.userId,s.id);await enterVerdict(s.userId,s.id,s.rowVersion,key);
+  if(s.processingState==="initial_assessment"){
+   const [a]=await db.select().from(assessments).where(and(eq(assessments.sessionId,s.id),eq(assessments.phase,"initial")));
+   if(a?.status==="complete"&&a.finalizedAt&&now<reserveAt)await enterImprovement(s.userId,s.id,s.rowVersion,key);
+   else if(now>=reserveAt||(s.processingDeadlineAt?.getTime()??Infinity)<=now){await endControlledSession(s.id,"initial_assessment_incomplete");return;}
+  }else if(s.processingState==="final_assessment"){
+   const [a]=await db.select().from(assessments).where(and(eq(assessments.sessionId,s.id),eq(assessments.phase,"final")));
+   if(a?.finalizedAt&&a.status==="complete"){await finalizeReport(s.userId,s.id);await enterVerdict(s.userId,s.id,s.rowVersion,key);}
+   else if((s.processingDeadlineAt?.getTime()??Infinity)<=now){await endControlledSession(s.id,"final_assessment_incomplete");return;}
   }else if(s.processingState==="idle"&&s.currentStage==="pitch"&&s.stageDeadlineAt&&s.stageDeadlineAt.getTime()<=now){
    if(now>=reserveAt||!s.providerConnectionId){await endControlledSession(s.id,"pitch_deadline_no_reserve");return;}
    const observed=await getNapsterReadClient().getSession(s.providerConnectionId);
    if(observed.status!=="started"||observed.tags?.baldbossSession!==s.id||!observed.startedAt)throw Error("Pitch history binding unresolved");
-   let proposal;try{proposal=pitchFromHistory(observed.conversation?.items??[],observed.startedAt,s.stageDeadlineAt,s.initialBrief);}catch{await endControlledSession(s.id,"pitch_no_verified_proposal");return;}
-   await freezePitch(s.userId,s.id,s.rowVersion,key,proposal);
+   const context=s.contextState as {pitchCandidate?:unknown};
+   // Never copy private transcript turns into a shareable proposal/report. Use a structured candidate captured before the boundary, or the user brief.
+   const proposal=proposalSchema.safeParse(context.pitchCandidate??{summary:s.initialBrief??"",fields:{}});
+   if(!proposal.success){await endControlledSession(s.id,"pitch_no_verified_proposal");return;}
+   await freezePitch(s.userId,s.id,s.rowVersion,key,proposal.data);
   }else if(s.processingState==="idle"&&s.currentStage==="improvement"&&((s.stageDeadlineAt?.getTime()??Infinity)<=now||now>=reserveAt)){
    await freezeRevision(s.userId,s.id,s.rowVersion,key);
   }

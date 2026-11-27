@@ -17,9 +17,3 @@ export function planFinalHistory(connectionId:string,items:Item[],started:number
   return {id,stage,at,speaker:i.role==="agent"?"boss" as const:"user" as const,text:i.text,index};
  });
 }
-export function pitchFromHistory(items:Item[],started:number,cutoff:Date,brief:string|null){
- const user=items.filter(i=>i.role==="user"&&Number.isFinite(i.timestamp)&&i.timestamp>=started&&i.timestamp*1000+1000<=cutoff.getTime()).map(i=>i.text.trim()).filter(Boolean);
- const summary=[brief?.trim(),...user].filter(Boolean).join("\n\n");
- if(!summary||summary.length>16000)throw Error("No bounded verified proposal to freeze");
- return {summary,fields:{}};
-}

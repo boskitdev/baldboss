@@ -6,7 +6,7 @@ export const toolRegistry={
  get_session_state:noArgs,get_evaluation_rubric:noArgs,
  update_context:z.object({key:z.string().min(1).max(100),value:text}).strict(),
  record_evidence:researchSchema.strict(),
- request_stage_transition:z.object({reason:text}).strict(),
+ request_stage_transition:z.object({reason:text,proposal:z.object({summary:text,fields:z.record(z.string(),text)}).strict().optional()}).strict(),
  request_stage_extension:z.object({reason:text}).strict(),
  submit_assessment:assessmentSchema,
  propose_change:z.object({fieldKey:z.string().min(1).max(100),before:text,after:text,rubricItemIds:ids}).strict(),
