@@ -83,7 +83,7 @@ export async function issueControlledConnection(owner:string,id:string){
  await tx.update(sessions).set({...livePatch(s,{...p.data,phase:"bound"}),providerConnectionId:grant.connection.id,providerSessionId:grant.connection.id,status:allowed?"pending":"ending"}).where(eq(sessions.id,id));return allowed;}));
  if(!deliver){await endControlledSession(id,"connection_cancelled",owner);throw Error("Connection deadline elapsed");}return grant;
 }
-export async function confirmControlledReady(owner:string,id:string,connectionId?:string){
+export async function confirmControlledReady(owner:string,id:string,connectionId?:string,openingObserved?:"completed"|"superseded"|"integration"){
  const prior=await withDatabase(db=>db.transaction(async tx=>{const {s,u,g}=await locked(tx,id,owner);if(!controlledReady(g.usagePolicy,u.clerkUserId,s.bossId)||!supervisedSnapshotAllowed(s.configSnapshot,g.usagePolicy,u.clerkUserId,s.bossId,process.env.BALDBOSS_TEST_CLERK_IDS)||u.status!=="active"||!s.providerConnectionId||(connectionId!==undefined&&s.providerConnectionId!==connectionId)||!["pending","active"].includes(s.status)||s.expiresAt<=new Date())throw Error("Connection unavailable");return s;}));
  if(prior.status==="active"){if(clockPolicy(prior.configSnapshot)&&!(prior.contextState as {activeProtection?:boolean}).activeProtection)throw Error("Active protection pending");return;}
  const api=getNapsterReadClient();let p=await api.getSession(prior.providerConnectionId!);
@@ -114,7 +114,7 @@ export async function confirmControlledReady(owner:string,id:string,connectionId
     // Scheduling overhead is setup time. The prepublished stop is conservative by its measured acknowledgement latency.
     const active={...t,activeStartAt:now.toISOString(),activeDeadlineAt:new Date(prepared.deadline).toISOString()};
     const stageDeadlineAt=prepared.stageDeadlineAt;
-    const contextState={...s.contextState as object,meetingTiming:active,readyConfirmedAt:now.toISOString(),activeProtection:true};
+    const contextState={...s.contextState as object,meetingTiming:active,readyConfirmedAt:now.toISOString(),activeProtection:true,...(openingObserved?{openingObservation:{source:"browser",outcome:openingObserved,confirmedAt:now.toISOString()}}:{})};
     await tx.update(sessions).set({status:"active",startedAt:typeof p.startedAt==="number"&&p.startedAt>0?new Date(p.startedAt*1000):null,stageDeadlineAt,contextState,rowVersion:s.rowVersion+1}).where(eq(sessions.id,id));
     console.info("BALDBOSS_STARTUP_TIMING",JSON.stringify({sessionId:id,step:"ready",setupMs:now.getTime()-s.createdAt.getTime(),activeScheduleMs:now.getTime()-scheduleStart,activeAllowanceMs:prepared.deadline-now.getTime()}));
        }));
