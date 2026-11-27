@@ -9,7 +9,7 @@ import {withDatabase} from "@/integrations/database/transaction.server";
 import {appConfig,auditLogs,bosses,sessions,usageLedger,users} from "@/integrations/database/schema";
 import {meetingPolicySchema,resolveMeetingPolicy} from "@/config/policies";
 import {endControlledSession,stopAllControlled} from "@/modules/sessions/connection.server";
-import {schedulerLedger,schedulerTotals,rolloverScheduler} from "@/integrations/scheduler/accounting";
+import {schedulerLedger,schedulerTotals,rolloverScheduler,schedulerActivationAvailable} from "@/integrations/scheduler/accounting";
 import {controlledInfrastructureReady,readSupervised,supervisedSchema,SUPERVISED_RISK_REVISION,authorizedTestIdentity} from "@/modules/sessions/controlled-policy";
 type Db=Parameters<Parameters<typeof withDatabase>[0]>[0];type Tx=Parameters<Parameters<Db["transaction"]>[0]>[0];
 async function admin(tx:Tx,actor:string){const [g]=await tx.select().from(appConfig).where(eq(appConfig.id,"global")).for("update");const [u]=await tx.select().from(users).where(eq(users.id,z.uuid().parse(actor))).for("update");if(!g||u?.status!=="active"||u.role!=="admin")throw Error("Administrator required");return g;}
@@ -51,7 +51,7 @@ export async function enableControlledAdmission(actor:string,input:unknown){
  if(g.liveEnabled||!stagingHandoffVerified(g.usagePolicy)||g.reserveBudgetMicrousd>30000000n||g.reserveReservedMicrousd!==0n)throw new ActivationError("HANDOFF_OR_BUDGET");
  const [unresolved]=await tx.select({id:sessions.id}).from(sessions).where(and(eq(sessions.budgetPool,"reserve"),sql`${sessions.reconciledAt} IS NULL`)).limit(1);if(unresolved)throw new ActivationError("PREVIOUS_SESSION_UNRESOLVED");
  const [b]=await tx.select().from(bosses).where(eq(bosses.id,value.bossId));if(!b||b.id!==STAGING_BOSS||b.napsterAgentId!==STAGING_AGENT||!["draft","published"].includes(b.status)||!b.rubricVersionId||(b.researchConfig as {syncStatus?:string}).syncStatus!=="matched")throw new ActivationError("BOSS_MAPPING");
- const ledger=schedulerLedger(g.usagePolicy);if(!ledger.externalVerified||schedulerTotals(ledger).active||schedulerTotals(ledger).available<44)throw new ActivationError("SCHEDULER_CAPACITY");
+ const ledger=schedulerLedger(g.usagePolicy);if(!schedulerActivationAvailable(ledger))throw new ActivationError("SCHEDULER_CAPACITY");
  let smokeAccepted=false;
  if(value.mode==="evaluation"){
   const previous=readSupervised(g.usagePolicy);if(!value.acceptSmoke||previous?.clerkId!==value.clerkId||previous?.bossId!==value.bossId)throw new ActivationError("SMOKE_ACCEPTANCE_REQUIRED");

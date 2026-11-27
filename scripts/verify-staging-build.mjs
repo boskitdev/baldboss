@@ -30,6 +30,15 @@ const q=new URL(e.QSTASH_URL??"https://qstash.upstash.io");if(q.protocol!=="http
 const qr=await fetch(q.origin+"/v2/schedules",{headers:{Authorization:"Bearer "+e.QSTASH_TOKEN},redirect:"error",signal:AbortSignal.timeout(10000)});
 if(!qr.ok)throw Error("Scheduler preflight HTTP "+qr.status);
 console.log("BALDBOSS_STAGE_QSTASH "+JSON.stringify({authStatus:qr.status,quotaMeterVerified:false,region:q.hostname}));
+const [ledgerRow]=await sql`SELECT usage_policy->'schedulerAccounting' AS scheduler FROM app_config WHERE id='global'`;
+for(const allocation of Object.values(ledgerRow?.scheduler?.allocations??{})){
+ for(const op of Object.values(allocation.operations??{})){
+  if(!allocation.closed||op.job.deadline>=Math.floor(Date.now()/1000))continue;
+  const label="bb-"+op.job.generation+(op.job.tickAt===undefined?"-absolute":"-tick-"+op.job.tickAt);
+  const filter=op.messageId?"messageId="+encodeURIComponent(op.messageId):"label="+encodeURIComponent(label);
+  try{const response=await fetch(q.origin+"/v2/logs?"+filter,{headers:{Authorization:"Bearer "+e.QSTASH_TOKEN},redirect:"error",signal:AbortSignal.timeout(10000)});const data=response.ok?await response.json():{};const logs=data.logs??data.events??[];console.log("BALDBOSS_HISTORIC_JOB "+JSON.stringify({sessionId:op.job.sessionId,kind:op.job.tickAt===undefined?"absolute":"stage",status:response.status,states:[...new Set(logs.map(x=>x.state))],paginated:!!data.cursor}));}catch{console.log("BALDBOSS_HISTORIC_JOB_UNAVAILABLE");}
+ }
+}
 for(const [cmd,args] of [["npm",["test","--","--no-file-parallelism"]],["npm",["run","db:verify"]]]){
  const result=spawnSync(cmd,args,{stdio:"inherit",env:{...e,BALDBOSS_RUN_DB_TESTS:"1"}});
  if(result.status!==0)throw Error("Staging regression failed");

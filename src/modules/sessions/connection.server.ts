@@ -8,7 +8,7 @@ import {getNapsterReadClient} from "@/integrations/napster/client.server";
 import {verifyClearProviderInventory} from "@/integrations/napster/inventory";
 import {planFinalHistory} from "./final-history";
 import {isSettled,sessionSchema} from "@/integrations/napster/contracts";
-import {deadlineJob,stageBoundaryJob,type DeadlineJob} from "@/integrations/scheduler/qstash";
+import {deadlineJob,stageBoundaryJob,schedulerPublishDiagnostic,type DeadlineJob} from "@/integrations/scheduler/qstash";
 import {publishAccounted} from "@/integrations/scheduler/accounting.server";
 import {schedulerLedger,closeScheduler} from "@/integrations/scheduler/accounting";
 import {getPinnedAgentId} from "@/modules/bosses/configuration";
@@ -55,13 +55,13 @@ export async function issueControlledConnection(owner:string,id:string){
  const claim=await withDatabase(db=>db.transaction(async tx=>{const {g,u,s}=await locked(tx,id,owner);if(!controlledReady(g.usagePolicy,u.clerkUserId,s.bossId)||!supervisedSnapshotAllowed(s.configSnapshot,g.usagePolicy,u.clerkUserId,s.bossId,process.env.BALDBOSS_TEST_CLERK_IDS)||u.status!=="active"||s.status!=="pending"||s.expiresAt.getTime()-Date.now()<20000||state(s).success||s.providerConnectionId)throw Error("Connection already attempted or unavailable");
  const job={sessionId:id,generation:randomUUID(),deadline:Math.floor(s.expiresAt.getTime()/1000)};
  await tx.update(sessions).set(livePatch(s,{generation:job.generation,deadline:job.deadline,phase:"scheduling"})).where(eq(sessions.id,id));return {s,job};}));
- let scheduleId:string;
+ let scheduleId:string,step="inventory";
  try{
   await assertProviderInventoryClear();
-  scheduleId=await publishAccounted(claim.job);
-  if(isSmoke(claim.s.configSnapshot)){const early={...claim.job,tickAt:claim.job.deadline-15};if(early.tickAt<=Math.floor(Date.now()/1000))throw Error("Smoke setup elapsed");await publishAccounted(early);}
+  step="absolute";scheduleId=await publishAccounted(claim.job);
+  if(isSmoke(claim.s.configSnapshot)){step="smoke_stop";const early={...claim.job,tickAt:claim.job.deadline-15};if(early.tickAt<=Math.floor(Date.now()/1000))throw Error("Smoke setup elapsed");await publishAccounted(early);}
  }
- catch{await endControlledSession(id,"schedule_failed",owner);throw Error("Independent deadline unavailable");}
+ catch(error){console.warn("BALDBOSS_CONNECTION_PREFLIGHT_FAILED",JSON.stringify({sessionId:id,step,...schedulerPublishDiagnostic(error)}));await endControlledSession(id,"schedule_failed",owner);throw Error("Independent deadline unavailable");}
  const proceed=await withDatabase(db=>db.transaction(async tx=>{const {g,s,u}=await locked(tx,id,owner),p=state(s);if((g.usagePolicy as {controlledTestEnabled?:boolean}).controlledTestEnabled!==true||!p.success||p.data.generation!==claim.job.generation||p.data.phase!=="scheduling"||s.status!=="pending"||u.status!=="active"||!controlledReady(g.usagePolicy,u.clerkUserId,s.bossId)||!supervisedSnapshotAllowed(s.configSnapshot,g.usagePolicy,u.clerkUserId,s.bossId,process.env.BALDBOSS_TEST_CLERK_IDS)||s.expiresAt.getTime()-Date.now()<(isSmoke(s.configSnapshot)?25000:15000))return false;
  await tx.update(sessions).set(livePatch(s,{...p.data,phase:"creating",scheduleId})).where(eq(sessions.id,id));return true;}));
  if(!proceed){await endControlledSession(id,"admission_cancelled",owner);throw Error("Connection cancelled");}

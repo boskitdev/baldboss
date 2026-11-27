@@ -50,3 +50,6 @@ export function rolloverScheduler(l:SchedulerLedger,input:{resetAt:string;extern
  const {history,...old}=l;
  return schema.parse({windowId:"provider-attested:"+reset,resetAt:reset,externalObserved:external,externalVerified:true,allocations:{},history:[...(history??[]),{...old,archivedAt:new Date(now).toISOString(),evidence}]});
 }
+
+// Expired operations of settled sessions may remain conservatively reserved, without blocking a new session forever.
+export function schedulerActivationAvailable(l:SchedulerLedger,ceiling=500,now=Math.floor(Date.now()/1000)){return l.externalVerified&&schedulerTotals(l,ceiling).available>=SESSION_ENVELOPE&&Object.values(l.allocations).every(a=>a.closed&&Object.values(a.operations).every(o=>terminal(o.state)||o.job.deadline<now));}

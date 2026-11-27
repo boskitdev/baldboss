@@ -13,12 +13,18 @@ export function verifySchedulerSignature(signature:string,body:string,url:string
   const supplied=Buffer.from(mac,"base64url");return keys.filter(Boolean).some(key=>{const expected=createHmac("sha256",key).update(header+"."+payload).digest();return supplied.length===expected.length&&timingSafeEqual(supplied,expected);});
  }catch{return false;}
 }
-export function schedulerLabel(job:DeadlineJob){return "bb-"+job.generation+(job.tickAt===undefined?"-absolute":"-tick-"+job.tickAt);}
+export function legacySchedulerLabel(job:DeadlineJob){return "bb-"+job.generation+(job.tickAt===undefined?"-absolute":"-tick-"+job.tickAt);}
+export function schedulerDeduplicationId(job:DeadlineJob){return createHash("sha256").update(job.sessionId+"|"+job.generation+"|"+job.deadline+"|"+(job.tickAt??"absolute")).digest("hex").slice(0,32);}
+export function schedulerLabel(job:DeadlineJob){return "bb-"+schedulerDeduplicationId(job);}
+export class SchedulerPublishError extends Error{
+ constructor(public readonly code:string,public readonly httpStatus?:number){super(code);this.name="SchedulerPublishError";}
+}
+export function schedulerPublishDiagnostic(e:unknown){return e instanceof SchedulerPublishError?{code:e.code,httpStatus:e.httpStatus}:{code:"SCHEDULER_TRANSPORT_OR_STATE"};}
 export async function scheduleDeadline(job:DeadlineJob,config:{token:string;url:string;protectionHeader?:string;origin?:string},transport:typeof fetch=fetch){
  const data=deadlineJob.parse(job),url=new URL(config.url);if(url.protocol!=="https:"||url.username||url.password||url.search||url.hash||url.pathname!=="/api/internal/deadline"||!config.token)throw Error("Scheduler not configured");
  const origin=new URL(config.origin??"https://qstash.upstash.io");if(origin.protocol!=="https:"||!/^qstash(?:-[a-z0-9-]+)?\.upstash\.io$/.test(origin.hostname)||origin.username||origin.password||origin.port||origin.search||origin.hash||origin.pathname!=="/")throw Error("Invalid QStash origin");
- const r=await transport(origin.origin+"/v2/publish/"+url.href,{method:"POST",headers:{Authorization:"Bearer "+config.token,"Content-Type":"application/json","Upstash-Not-Before":String(data.tickAt??data.deadline),"Upstash-Retries":"3","Upstash-Label":schedulerLabel(data),"Upstash-Deduplication-Id":data.tickAt?data.generation+":tick:"+data.tickAt:data.generation,...(config.protectionHeader?{"Upstash-Forward-x-vercel-protection-bypass":config.protectionHeader,"Upstash-Redact-Fields":"header[x-vercel-protection-bypass]"}:{})},body:JSON.stringify(data),redirect:"error",signal:AbortSignal.timeout(10000)});
- if(!r.ok)throw Error("Scheduler rejected deadline");return z.object({messageId:z.string().min(1)}).parse(await r.json()).messageId;
+ const r=await transport(origin.origin+"/v2/publish/"+url.href,{method:"POST",headers:{Authorization:"Bearer "+config.token,"Content-Type":"application/json","Upstash-Not-Before":String(data.tickAt??data.deadline),"Upstash-Retries":"3","Upstash-Label":schedulerLabel(data),"Upstash-Deduplication-Id":schedulerDeduplicationId(data),...(config.protectionHeader?{"Upstash-Forward-x-vercel-protection-bypass":config.protectionHeader,"Upstash-Redact-Fields":"header[x-vercel-protection-bypass]"}:{})},body:JSON.stringify(data),redirect:"error",signal:AbortSignal.timeout(10000)});
+ if(!r.ok){const raw=await r.text().catch(()=>"");const code=/deduplication/i.test(raw)?"QSTASH_DEDUPLICATION_REJECTED":/label/i.test(raw)?"QSTASH_LABEL_REJECTED":/not.before|timestamp|delay/i.test(raw)?"QSTASH_TIME_REJECTED":"QSTASH_HTTP_REJECTED";throw new SchedulerPublishError(code,r.status);}const parsed=z.object({messageId:z.string().min(1)}).safeParse(await r.json().catch(()=>null));if(!parsed.success)throw new SchedulerPublishError("QSTASH_ACK_INVALID",r.status);return parsed.data.messageId;
 }
 
 export function schedulerConfig(){return {token:process.env.QSTASH_TOKEN??"",origin:process.env.QSTASH_URL,url:process.env.BALDBOSS_DEADLINE_URL??"",protectionHeader:process.env.BALDBOSS_CALLBACK_AUTOMATION_SECRET};}
