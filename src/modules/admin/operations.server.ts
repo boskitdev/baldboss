@@ -1,11 +1,12 @@
 import "server-only";
-import {and,eq,inArray,sql} from "drizzle-orm";
+import {and,eq,inArray,sql,desc} from "drizzle-orm";
 import {z} from "zod";
 import {withDatabase} from "@/integrations/database/transaction.server";
 import {appConfig,auditLogs,bosses,sessions,usageLedger,users} from "@/integrations/database/schema";
 import {meetingPolicySchema,resolveMeetingPolicy} from "@/config/policies";
 import {endControlledSession,stopAllControlled} from "@/modules/sessions/connection.server";
-import {providerHardBoundVerified} from "@/modules/sessions/controlled-policy";
+import {schedulerLedger,schedulerTotals,rolloverScheduler} from "@/integrations/scheduler/accounting";
+import {controlledInfrastructureReady,readSupervised,supervisedSchema,SUPERVISED_RISK_REVISION,authorizedTestIdentity} from "@/modules/sessions/controlled-policy";
 type Db=Parameters<Parameters<typeof withDatabase>[0]>[0];type Tx=Parameters<Parameters<Db["transaction"]>[0]>[0];
 async function admin(tx:Tx,actor:string){const [g]=await tx.select().from(appConfig).where(eq(appConfig.id,"global")).for("update");const [u]=await tx.select().from(users).where(eq(users.id,z.uuid().parse(actor))).for("update");if(!g||u?.status!=="active"||u.role!=="admin")throw Error("Administrator required");return g;}
 async function log(tx:Tx,actor:string,action:string,type:string,id:string,changes:Record<string,unknown>={},outcome="success"){await tx.insert(auditLogs).values({actorUserId:actor,actorType:"admin",action,resourceType:type,resourceId:id,redactedChanges:changes,outcome});}
@@ -37,7 +38,50 @@ export async function saveGlobalSettings(actor:string,input:unknown){const value
  return withDatabase(db=>db.transaction(async tx=>{const g=await admin(tx,actor);if(g.liveEnabled||(g.usagePolicy as {controlledTestEnabled?:boolean}).controlledTestEnabled)throw Error("Disable admissions before editing policies");const all=await tx.select({override:bosses.meetingPolicyOverride}).from(bosses).where(inArray(bosses.status,["draft","published"]));for(const b of all)resolveMeetingPolicy(value.meeting,b.override);
  await tx.update(appConfig).set({meetingPolicy:value.meeting,usagePolicy:{...g.usagePolicy as object,...value.usage},revision:g.revision+1,updatedAt:new Date()}).where(eq(appConfig.id,"global"));await log(tx,actor,"update-policies","settings","global",{revision:g.revision+1});}));
 }
-export async function enableControlledAdmission(actor:string){if(!providerHardBoundVerified())throw Error("Provider absolute lifetime not verified");return withDatabase(db=>db.transaction(async tx=>{const g=await admin(tx,actor);await tx.update(appConfig).set({usagePolicy:{...g.usagePolicy as object,controlledTestEnabled:true},revision:g.revision+1,updatedAt:new Date()}).where(eq(appConfig.id,"global"));await log(tx,actor,"enable-controlled-admission","settings","global");}));}
+export async function enableControlledAdmission(actor:string,input:unknown){
+ if(process.env.VERCEL_ENV!=="production"||!controlledInfrastructureReady())throw Error("Controlled infrastructure unavailable");
+ const value=z.object({mode:z.enum(["smoke","evaluation"]),bossId:z.uuid(),clerkId:z.string().min(1).max(200),acceptSmoke:z.boolean()}).strict().parse(input);
+ if(!authorizedTestIdentity(value.clerkId,process.env.BALDBOSS_TEST_CLERK_IDS))throw Error("Identity not allowlisted");
+ return withDatabase(db=>db.transaction(async tx=>{
+ const g=await admin(tx,actor);
+ if(g.liveEnabled)throw Error("Public admission must remain disabled");
+ const [unresolved]=await tx.select({id:sessions.id}).from(sessions).where(and(eq(sessions.budgetPool,"reserve"),sql`\${sessions.reconciledAt} IS NULL`)).limit(1);if(unresolved)throw Error("Controlled session unresolved");
+ const [b]=await tx.select().from(bosses).where(eq(bosses.id,value.bossId));if(!b||!["draft","published"].includes(b.status)||!b.rubricVersionId||(b.researchConfig as {syncStatus?:string}).syncStatus!=="matched")throw Error("Boss mapping not verified");
+ const ledger=schedulerLedger(g.usagePolicy);if(!ledger.externalVerified||schedulerTotals(ledger).available<44)throw Error("Scheduler capacity unavailable");
+ let smokeAccepted=false;
+ if(value.mode==="evaluation"){
+  const previous=readSupervised(g.usagePolicy);if(!value.acceptSmoke||previous?.clerkId!==value.clerkId||previous?.bossId!==value.bossId)throw Error("Smoke acceptance required");
+  const [closed]=await tx.select({id:sessions.id}).from(sessions).innerJoin(users,eq(sessions.userId,users.id)).where(and(eq(users.clerkUserId,value.clerkId),eq(sessions.bossId,value.bossId),eq(sessions.budgetPool,"reserve"),eq(sessions.status,"completed"),sql`\${sessions.configSnapshot}->>'supervisedMode' = 'smoke' AND \${sessions.providerClosedAt} IS NOT NULL AND \${sessions.reconciledAt} IS NOT NULL`)).orderBy(desc(sessions.endedAt)).limit(1);if(!closed)throw Error("Settled smoke test required");
+  const [invoked]=await tx.select({id:auditLogs.id}).from(auditLogs).where(and(eq(auditLogs.resourceId,closed.id),eq(auditLogs.resourceType,"session"),eq(auditLogs.action,"provider-tool-invoked"),eq(auditLogs.outcome,"success"))).limit(1);if(!invoked)throw Error("Actual smoke tool invocation evidence required");smokeAccepted=true;
+ }
+ const supervisedTest=supervisedSchema.parse({mode:value.mode,clerkId:value.clerkId,bossId:value.bossId,riskRevision:SUPERVISED_RISK_REVISION,smokeAccepted});
+ await tx.update(appConfig).set({usagePolicy:{...g.usagePolicy as object,controlledTestEnabled:true,supervisedTest},revision:g.revision+1,updatedAt:new Date()}).where(eq(appConfig.id,"global"));
+ await log(tx,actor,"enable-supervised-admission","settings","global",{mode:value.mode,bossId:value.bossId,riskRevision:SUPERVISED_RISK_REVISION,smokeAccepted});
+ }));}
 export async function checkAccounting(actor:string){return withDatabase(db=>db.transaction(async tx=>{await admin(tx,actor);
  const result=await tx.execute(sql`with totals as (select user_id,sum(granted_delta_seconds) granted,sum(reserved_delta_seconds) reserved,sum(charged_delta_seconds) charged from usage_ledger group by user_id), pools as (select budget_pool,sum(reserved_delta_microusd) reserved,sum(charged_delta_microusd) charged from usage_ledger group by budget_pool) select (select count(*)::int from users u left join totals t on t.user_id=u.id where u.granted_seconds<>coalesce(t.granted,0) or u.reserved_seconds<>coalesce(t.reserved,0) or u.charged_seconds<>coalesce(t.charged,0)) as user_mismatches,(select count(*)::int from app_config g where g.public_reserved_microusd<>coalesce((select reserved from pools where budget_pool='public'),0) or g.public_charged_microusd<>coalesce((select charged from pools where budget_pool='public'),0) or g.reserve_reserved_microusd<>coalesce((select reserved from pools where budget_pool='reserve'),0) or g.reserve_charged_microusd<>coalesce((select charged from pools where budget_pool='reserve'),0)) as pool_mismatches`);
  return result.rows[0];}));}
+
+// This records an explicit account-meter observation; it never resets or overrides the financial gate.
+export async function recordSchedulerBaseline(actor:string,input:unknown){
+ if(process.env.VERCEL_ENV!=="production")throw Error("Production scheduler only");
+ const value=z.object({externalAttempts:z.number().int().min(0).max(500),evidence:z.string().trim().min(12).max(300),exclusive:z.literal(true)}).strict().parse(input);
+ return withDatabase(db=>db.transaction(async tx=>{const g=await admin(tx,actor),ledger=schedulerLedger(g.usagePolicy);
+ if(g.liveEnabled||(g.usagePolicy as {controlledTestEnabled?:boolean}).controlledTestEnabled)throw Error("Disable admissions before observation");
+ if(schedulerTotals(ledger).active||Object.values(ledger.allocations).some(a=>!a.closed))throw Error("Outstanding scheduler workload");
+ if(value.externalAttempts<ledger.externalObserved)throw Error("Observation cannot reset consumption");
+ ledger.externalObserved=value.externalAttempts;ledger.externalVerified=true;
+ await tx.update(appConfig).set({usagePolicy:{...g.usagePolicy as object,schedulerAccounting:ledger},updatedAt:new Date()}).where(eq(appConfig.id,"global"));
+ await log(tx,actor,"scheduler-baseline","settings","global",{externalAttempts:value.externalAttempts,evidence:value.evidence,exclusive:true});
+ }));}
+
+export async function recordSchedulerRollover(actor:string,input:unknown){
+ if(process.env.VERCEL_ENV!=="production")throw Error("Production scheduler only");
+ const v=z.object({resetAt:z.iso.datetime(),externalAttempts:z.number().int().min(0).max(500),evidence:z.string().trim().min(12).max(300),exclusive:z.literal(true)}).strict().parse(input);
+ return withDatabase(db=>db.transaction(async tx=>{
+ const g=await admin(tx,actor);if(g.liveEnabled||(g.usagePolicy as {controlledTestEnabled?:boolean}).controlledTestEnabled)throw Error("Disable admissions first");
+ const [unresolved]=await tx.select({id:sessions.id}).from(sessions).where(and(eq(sessions.budgetPool,"reserve"),sql`${sessions.reconciledAt} IS NULL`)).limit(1);if(unresolved)throw Error("Unsettled session");
+ const previous=schedulerLedger(g.usagePolicy),next=rolloverScheduler(previous,{resetAt:v.resetAt,externalObserved:v.externalAttempts,evidence:v.evidence});
+ await tx.update(appConfig).set({usagePolicy:{...g.usagePolicy as object,schedulerAccounting:next},updatedAt:new Date()}).where(eq(appConfig.id,"global"));
+ await log(tx,actor,"scheduler-window-rollover","settings","global",{previousWindow:previous.windowId,nextWindow:next.windowId,externalAttempts:v.externalAttempts,evidence:v.evidence});
+ }));}

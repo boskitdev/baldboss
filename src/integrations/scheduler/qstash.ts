@@ -13,10 +13,11 @@ export function verifySchedulerSignature(signature:string,body:string,url:string
   const supplied=Buffer.from(mac,"base64url");return keys.filter(Boolean).some(key=>{const expected=createHmac("sha256",key).update(header+"."+payload).digest();return supplied.length===expected.length&&timingSafeEqual(supplied,expected);});
  }catch{return false;}
 }
+export function schedulerLabel(job:DeadlineJob){return "bb-"+job.generation+(job.tickAt===undefined?"-absolute":"-tick-"+job.tickAt);}
 export async function scheduleDeadline(job:DeadlineJob,config:{token:string;url:string;protectionHeader?:string;origin?:string},transport:typeof fetch=fetch){
  const data=deadlineJob.parse(job),url=new URL(config.url);if(url.protocol!=="https:"||url.username||url.password||url.search||url.hash||url.pathname!=="/api/internal/deadline"||!config.token)throw Error("Scheduler not configured");
  const origin=new URL(config.origin??"https://qstash.upstash.io");if(origin.protocol!=="https:"||!/^qstash(?:-[a-z0-9-]+)?\.upstash\.io$/.test(origin.hostname)||origin.username||origin.password||origin.port||origin.search||origin.hash||origin.pathname!=="/")throw Error("Invalid QStash origin");
- const r=await transport(origin.origin+"/v2/publish/"+url.href,{method:"POST",headers:{Authorization:"Bearer "+config.token,"Content-Type":"application/json","Upstash-Not-Before":String(data.tickAt??data.deadline),"Upstash-Retries":"3","Upstash-Deduplication-Id":data.tickAt?data.generation+":tick:"+data.tickAt:data.generation,...(config.protectionHeader?{"Upstash-Forward-x-vercel-protection-bypass":config.protectionHeader,"Upstash-Redact-Fields":"header[x-vercel-protection-bypass]"}:{})},body:JSON.stringify(data),redirect:"error",signal:AbortSignal.timeout(10000)});
+ const r=await transport(origin.origin+"/v2/publish/"+url.href,{method:"POST",headers:{Authorization:"Bearer "+config.token,"Content-Type":"application/json","Upstash-Not-Before":String(data.tickAt??data.deadline),"Upstash-Retries":"3","Upstash-Label":schedulerLabel(data),"Upstash-Deduplication-Id":data.tickAt?data.generation+":tick:"+data.tickAt:data.generation,...(config.protectionHeader?{"Upstash-Forward-x-vercel-protection-bypass":config.protectionHeader,"Upstash-Redact-Fields":"header[x-vercel-protection-bypass]"}:{})},body:JSON.stringify(data),redirect:"error",signal:AbortSignal.timeout(10000)});
  if(!r.ok)throw Error("Scheduler rejected deadline");return z.object({messageId:z.string().min(1)}).parse(await r.json()).messageId;
 }
 
@@ -25,8 +26,11 @@ export function nextTick(job:DeadlineJob,now:number):DeadlineJob|null{const star
 
 // Calculate a single actual stage boundary; the separately published absolute job is never replaced.
 export function stageBoundaryJob(s:{id:string;contextState:unknown;configSnapshot:unknown;budgetPool:string;status:string;currentStage:string;processingState:string;stageDeadlineAt:Date|null;processingDeadlineAt:Date|null;expiresAt:Date}):DeadlineJob|null{
- if(s.status!=="active"||s.budgetPool!=="reserve"||(s.configSnapshot as {providerMode?:string}).providerMode!=="napster")return null;
+ if(s.budgetPool!=="reserve"||(s.configSnapshot as {providerMode?:string}).providerMode!=="napster")return null;
+ const smoke=(s.configSnapshot as {supervisedMode?:string}).supervisedMode==="smoke";
+ if(s.status!=="active"&&!(smoke&&s.status==="pending"))return null;
  const live=z.object({generation:z.uuid(),deadline:z.number().int().positive()}).parse((s.contextState as {live?:unknown}).live);
+ if(smoke)return deadlineJob.parse({sessionId:s.id,generation:live.generation,deadline:live.deadline,tickAt:live.deadline-15});
  const reserve=z.object({reservationPolicy:z.object({finalizationReserveSeconds:z.number().int().positive()})}).parse(s.configSnapshot).reservationPolicy.finalizationReserveSeconds;
  const reserveAt=s.expiresAt.getTime()-reserve*1000;
  const processing=s.processingState==="initial_assessment"||s.processingState==="final_assessment";

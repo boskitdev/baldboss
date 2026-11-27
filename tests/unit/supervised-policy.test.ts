@@ -1,0 +1,22 @@
+import {expect,it,vi} from "vitest";
+import {randomUUID} from "node:crypto";
+import {providerHardBoundVerified,supervisedAccess,supervisedReservation,supervisedSchema,SUPERVISED_RISK_REVISION,supervisedSnapshotAllowed,controlledReady,SMOKE_SECONDS} from "../../src/modules/sessions/controlled-policy";
+import {stageBoundaryJob} from "../../src/integrations/scheduler/qstash";
+import {calculateReservation} from "../../src/modules/sessions/admission";
+import {napsterCapabilities} from "../../src/integrations/napster/capabilities";
+const bossId=randomUUID(),clerkId="test_owner",allowlist="test_owner,test_other";
+const supervisedTest={mode:"smoke",clerkId,bossId,riskRevision:SUPERVISED_RISK_REVISION,smokeAccepted:false};
+const usage={controlledTestEnabled:true,supervisedTest};
+it("keeps public/hard-bound gates closed and requires explicit supervised mode, exact identity and Boss",()=>{
+ expect(providerHardBoundVerified()).toBe(false);expect(napsterCapabilities.publicLiveReady).toBe(false);
+ expect(supervisedAccess(usage,clerkId,bossId,allowlist)).toBe(true);
+ expect(supervisedAccess(usage,"test_other",bossId,allowlist)).toBe(false);
+ expect(supervisedAccess(usage,clerkId,randomUUID(),allowlist)).toBe(false);
+ expect(supervisedAccess({...usage,controlledTestEnabled:false},clerkId,bossId,allowlist)).toBe(false);
+ expect(supervisedAccess(usage,clerkId,bossId,"test_other")).toBe(false);
+ expect(supervisedAccess({controlledTestEnabled:true},clerkId,bossId,allowlist)).toBe(false);
+});
+it("does not treat environment readiness alone as authorization",()=>{try{vi.stubEnv("VERCEL_ENV","production");for(const key of ["NAPSTER_API","BALDBOSS_TOOL_CALLBACK_SECRET","QSTASH_TOKEN","QSTASH_CURRENT_SIGNING_KEY","QSTASH_NEXT_SIGNING_KEY","BALDBOSS_DEADLINE_URL","BALDBOSS_CALLBACK_AUTOMATION_SECRET"])vi.stubEnv(key,"fixture");vi.stubEnv("BALDBOSS_TEST_CLERK_IDS",allowlist);expect(controlledReady()).toBe(false);expect(controlledReady(usage,clerkId,bossId)).toBe(true);vi.stubEnv("VERCEL_ENV","preview");expect(controlledReady(usage,clerkId,bossId)).toBe(false);}finally{vi.unstubAllEnvs();}});
+it("binds the pinned risk revision and prevents evaluation until smoke acceptance",()=>{expect(supervisedSchema.safeParse({...supervisedTest,mode:"evaluation"}).success).toBe(false);expect(supervisedSchema.safeParse({...supervisedTest,mode:"evaluation",smokeAccepted:true}).success).toBe(true);expect(supervisedSnapshotAllowed({supervisedMode:"smoke",supervisedRiskRevision:SUPERVISED_RISK_REVISION},usage,clerkId,bossId,allowlist)).toBe(true);expect(supervisedSnapshotAllowed({supervisedMode:"evaluation",supervisedRiskRevision:SUPERVISED_RISK_REVISION},usage,clerkId,bossId,allowlist)).toBe(false);});
+it("reserves 60-second smoke with one connection and a longer evaluation envelope",()=>{const p=supervisedReservation("smoke");expect(p.reserveSeconds).toBe(SMOKE_SECONDS);expect(p.maxConcurrent).toBe(1);expect(supervisedReservation("evaluation").reserveSeconds).toBeGreaterThan(SMOKE_SECONDS);expect(calculateReservation({available:600,budget:30000000n,unfinished:0,policy:p})).toEqual({seconds:60,cost:120000n});expect(()=>calculateReservation({available:600,budget:30000000n,unfinished:1,policy:p})).toThrow();expect(()=>calculateReservation({available:600,budget:119999n,unfinished:0,policy:p})).toThrow();});
+it("schedules the 45s smoke stop even when browser is not connected",()=>{const id=randomUUID(),generation=randomUUID(),deadline=1000;const row={id,status:"pending",budgetPool:"reserve",currentStage:"pitch",processingState:"idle",stageDeadlineAt:null,processingDeadlineAt:null,expiresAt:new Date(deadline*1000),contextState:{live:{generation,deadline}},configSnapshot:{providerMode:"napster",supervisedMode:"smoke"}};expect(stageBoundaryJob(row)).toEqual({sessionId:id,generation,deadline,tickAt:985});expect(stageBoundaryJob({...row,status:"active"})).toEqual({sessionId:id,generation,deadline,tickAt:985});expect(stageBoundaryJob({...row,status:"completed"})).toBeNull();});

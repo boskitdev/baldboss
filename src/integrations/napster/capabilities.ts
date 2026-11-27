@@ -6,6 +6,7 @@ export const napsterCapabilities={
  crossSessionMemory:"omit externalClientId; verify isolation before release",
  termination:"DELETE connection then inspect authenticated session and cost",
  absoluteLifetime:"unverified",
+ creditExhaustion:"2026-10-30 SDK release notes document session closure; account billing mode, final overrun and hard exposure remain unverified",
  maxDocumentedWebrtcConcurrency:5,
  documentedConnectionRequestsPerSecond:1,
  publicLiveReady:false,
