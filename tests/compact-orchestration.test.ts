@@ -1,8 +1,10 @@
+import {reserveScheduler,schedulerLedger,schedulerTotals} from "@/integrations/scheduler/accounting";
 import {describe,it,expect,vi} from "vitest";
 import {compactMeetingPolicy,planExtensionDecision,shouldConfirmOpening,verdictInstruction} from "@/modules/sessions/compact-policy";
 import {createOpeningOperation,createPhaseDispatch} from "@/modules/sessions/voice-orchestration";
 import {accumulateCaption,type Caption} from "@/modules/sessions/captions";
 describe("compact orchestration",()=>{
+ it("reserves the full compact scheduler envelope and round-trips persisted ledger",()=>{const l=schedulerLedger({schedulerAccounting:{windowId:"fixture",externalObserved:0,externalVerified:true,allocations:{}}});reserveScheduler(l,"00000000-0000-4000-8000-000000000001",500,72);const read=schedulerLedger({schedulerAccounting:l});expect(schedulerTotals(read).reserved).toBe(72);expect(schedulerTotals(read).available).toBe(378);});
  it("targets 150 active seconds without forcing assessment waits",()=>expect(compactMeetingPolicy.pitchSeconds+compactMeetingPolicy.improvementSeconds+compactMeetingPolicy.verdictSeconds+2*compactMeetingPolicy.assessmentTargetSeconds).toBe(150));
  it("does not count opening dispatch or unrelated greeting response as readiness",async()=>{const o=createOpeningOperation(()=>{});await o.request(async()=>{},()=>true);expect(shouldConfirmOpening(o.state())).toBe(false);o.userPitch("Hi boss");o.bossSpeech(true);o.bossSpeech(false);expect(shouldConfirmOpening(o.state())).toBe(false);});
  it("starts timing after observed opening or substantive early pitch",async()=>{const o=createOpeningOperation(()=>{});await o.request(async()=>{},()=>true);o.bossSpeech(true);expect(shouldConfirmOpening(o.state())).toBe(false);o.bossSpeech(false);expect(shouldConfirmOpening(o.state())).toBe(true);const n=createOpeningOperation(()=>{});n.userPitch("AI grocery app");expect(shouldConfirmOpening(n.state())).toBe(true);});

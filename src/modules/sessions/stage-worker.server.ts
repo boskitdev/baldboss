@@ -28,6 +28,7 @@ export async function runStageWatchdog(job:DeadlineJob){
   const now=Date.now(),key="watchdog:"+s.rowVersion;
   if(s.currentStage==="verdict"&&s.stageDeadlineAt&&s.stageDeadlineAt.getTime()<=now){await endControlledSession(s.id,"verdict_deadline",undefined,undefined,job);return;}
   if(s.processingState==="initial_assessment"){
+   const capture=s.contextState as {pitchCapturePending?:boolean;pitchCaptureDeadlineAt?:string;pitchCandidate?:unknown};if(capture.pitchCapturePending&&capture.pitchCaptureDeadlineAt&&Date.parse(capture.pitchCaptureDeadlineAt)<=now){const candidate=proposalSchema.safeParse(capture.pitchCandidate??{summary:s.initialBrief??"",fields:{}});if(candidate.success&&s.processingDeadlineAt&&s.processingDeadlineAt.getTime()>now+1000){await freezePitch(s.userId,s.id,s.rowVersion,key,candidate.data,true);return;}await endControlledSession(s.id,"pitch_capture_timeout",undefined,undefined,job);return;}
    const [a]=await db.select().from(assessments).where(and(eq(assessments.sessionId,s.id),eq(assessments.phase,"initial")));
    if(a?.finalizedAt&&(a.status==="complete"||a.status==="partial"&&a.coverageBps>0)&&now<reserveAt)await enterImprovement(s.userId,s.id,s.rowVersion,key);
    else if(now>=reserveAt||(s.processingDeadlineAt?.getTime()??Infinity)<=now){await endControlledSession(s.id,(s.contextState as {pitchCapturePending?:boolean}).pitchCapturePending?"pitch_capture_timeout":"initial_assessment_incomplete",undefined,undefined,job);return;}
@@ -40,7 +41,7 @@ export async function runStageWatchdog(job:DeadlineJob){
    const context=s.contextState as {pitchCandidate?:unknown;extensionDecision?:unknown};
    // Never copy private transcript turns into a shareable proposal/report. Use a structured candidate captured before the boundary, or the user brief.
    const proposal=proposalSchema.safeParse(context.pitchCandidate??{summary:s.initialBrief??"",fields:{}});
-   if(context.extensionDecision||!proposal.success){await beginPitchCapture(s.userId,s.id,s.rowVersion,key);console.info("BALDBOSS_PITCH_CAPTURE_STARTED",JSON.stringify({sessionId:s.id}));return;}
+   if(context.extensionDecision||!proposal.success||(s.configSnapshot as {supervisedMode?:unknown}).supervisedMode==="evaluation"){await beginPitchCapture(s.userId,s.id,s.rowVersion,key);console.info("BALDBOSS_PITCH_CAPTURE_STARTED",JSON.stringify({sessionId:s.id}));return;}
    const observed=await getNapsterReadClient().getSession(s.providerConnectionId);
    if(observed.status!=="started"||observed.tags?.baldbossSession!==s.id||!observed.startedAt)throw Error("Pitch history binding unresolved");
    await freezePitch(s.userId,s.id,s.rowVersion,key,proposal.data);

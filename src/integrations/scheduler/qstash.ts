@@ -41,7 +41,7 @@ export function stageBoundaryJob(s:{id:string;contextState:unknown;configSnapsho
  const reserve=z.object({reservationPolicy:z.object({finalizationReserveSeconds:z.number().int().positive()})}).parse(s.configSnapshot).reservationPolicy.finalizationReserveSeconds;
  const reserveAt=activeLimit(s).getTime()-reserve*1000;
  const processing=s.processingState==="initial_assessment"||s.processingState==="final_assessment";
- const at=processing?s.processingDeadlineAt:s.stageDeadlineAt;
+ const capture=s.contextState as {pitchCapturePending?:boolean;pitchCaptureDeadlineAt?:string};const at=s.processingState==="initial_assessment"&&capture.pitchCapturePending&&capture.pitchCaptureDeadlineAt?new Date(capture.pitchCaptureDeadlineAt):processing?s.processingDeadlineAt:s.stageDeadlineAt;
  if(!at)throw Error("Missing stage boundary");
  const capped=s.processingState==="initial_assessment"||!processing&&(s.currentStage==="pitch"||s.currentStage==="improvement")?Math.min(at.getTime(),reserveAt):at.getTime();
  const tickAt=Math.ceil(capped/1000);
