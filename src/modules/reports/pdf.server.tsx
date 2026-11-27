@@ -1,7 +1,10 @@
 import "server-only";
 import {Document,Page,Text,View,StyleSheet,renderToBuffer,Font} from "@react-pdf/renderer";
+import {join} from "node:path";
 import type {ReportProjection} from "./projection";
-const styles=StyleSheet.create({page:{fontFamily:"Helvetica",fontSize:10,color:"#242424",paddingTop:42,paddingBottom:48,paddingHorizontal:42,lineHeight:1.4},brand:{fontSize:11,color:"#765500",fontWeight:"bold",marginBottom:6},title:{fontSize:24,fontWeight:"bold",marginBottom:8},meta:{fontSize:10,color:"#555",marginBottom:10},heading:{fontSize:14,fontWeight:"bold",marginTop:16,marginBottom:5,color:"#252525"},label:{fontSize:11,fontWeight:"bold",marginTop:6},body:{marginBottom:5},rule:{borderBottomWidth:1,borderBottomColor:"#dddddd",paddingBottom:6,marginBottom:6},footer:{position:"absolute",bottom:24,left:42,right:42,fontSize:9,color:"#666",textAlign:"right"}});
+const fontDir=join(process.cwd(),"node_modules","dejavu-fonts-ttf","ttf");
+Font.register({family:"BaldBoss Sans",fonts:[{src:join(fontDir,"DejaVuSans.ttf"),fontWeight:400},{src:join(fontDir,"DejaVuSans-Bold.ttf"),fontWeight:700}]});
+const styles=StyleSheet.create({page:{fontFamily:"BaldBoss Sans",fontSize:10,color:"#242424",paddingTop:42,paddingBottom:48,paddingHorizontal:42,lineHeight:1.4},brand:{fontSize:11,color:"#765500",fontWeight:"bold",marginBottom:6},title:{fontSize:24,fontWeight:"bold",marginBottom:8},meta:{fontSize:10,color:"#555",marginBottom:10},heading:{fontSize:14,fontWeight:"bold",marginTop:16,marginBottom:5,color:"#252525"},label:{fontSize:11,fontWeight:"bold",marginTop:6},body:{marginBottom:5},rule:{borderBottomWidth:1,borderBottomColor:"#dddddd",paddingBottom:6,marginBottom:6},footer:{position:"absolute",bottom:24,left:42,right:42,fontSize:9,color:"#666",textAlign:"right"}});
 Font.registerHyphenationCallback(word=>word.length>48?Array.from(word):[word]);
 const shown=(v:number|string|null|undefined)=>v??"Not available";
 export async function renderReportPdf(r:ReportProjection){
