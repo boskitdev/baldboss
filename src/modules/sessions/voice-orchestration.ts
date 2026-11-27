@@ -1,0 +1,55 @@
+// One connection-scoped control state. SDK getters are the only source of actual microphone state.
+export type MicPort={mediaState:()=>{muted:boolean}|null;mute:()=>void;unmute:()=>void};
+export function createMicOwnership(observe:(kind:string)=>void){
+ let intent:boolean|null=null,system=false,actual:boolean|null=null,attempts=0,lastCommandAt=0;
+ function issue(port:MicPort,target:boolean,now:number){
+  attempts++;lastCommandAt=now;
+  try{target?port.mute():port.unmute();}catch{observe("mic_command_failed");}
+ }
+ return {
+  reconcile(port:MicPort,scoring:boolean,now=Date.now()){
+   const m=port.mediaState();if(!m)return null;
+   if(m.muted!==actual){actual=m.muted;observe(actual?"sdk_mute_observed":"sdk_unmute_observed");}
+   if(intent===null)intent=actual;
+   if(scoring!==system){system=scoring;attempts=0;observe(system?"system_mute_requested_scoring":"system_mute_released");}
+   const target=system||intent;
+   // Retry a temporarily ineffective command once; do not continuously fight the SDK.
+   if(actual!==target&&attempts<2&&(attempts===0||now-lastCommandAt>=750))issue(port,target,now);
+   if(actual===target)attempts=0;
+   return actual;
+  },
+  toggle(port:MicPort,now=Date.now()){
+   const m=port.mediaState();if(system||!m)return;
+   intent=!m.muted;attempts=0;observe(intent?"user_mute_requested":"user_unmute_requested");issue(port,intent,now);
+  },
+  state(){return {intent,system,actual};}
+ };
+}
+export type OpeningState="pending"|"requested"|"dispatched"|"speech_observed"|"completed"|"superseded"|"failed";
+export function createOpeningOperation(observe:(kind:string)=>void){
+ let state:OpeningState="pending",attempted=false;
+ function set(next:OpeningState){if(state===next)return;state=next;observe("opening_"+next);}
+ return {
+  state:()=>state,
+  async request(send:()=>Promise<void>,canSpeak:()=>boolean){
+   if(attempted||state!=="pending"||!canSpeak())return;
+   attempted=true;set("requested");try{await send();if(state==="requested")set("dispatched");}catch{if(state==="requested")set("failed");}
+  },
+  bossSpeech(started:boolean){if(started&&(state==="requested"||state==="dispatched"||state==="pending"||state==="failed"))set("speech_observed");else if(!started&&state==="speech_observed")set("completed");},
+  userPitch(text:string){if(state==="pending"&&isSubstantivePitch(text))set("superseded");}
+ };
+}
+// Greetings are not substantive evidence. This only controls opening suppression / context inclusion,
+// not acceptance of a proposal or classification of its quality.
+export function isSubstantivePitch(text:string){return text.trim().split(/\s+/).length>=5;}
+export function operationPhase(processing:string,capture:boolean){return processing==="initial_assessment"&&capture?"pitch_capture":processing==="initial_assessment"||processing==="final_assessment"?processing:null;}
+export function isScoring(processing:string,capture:boolean){return operationPhase(processing,capture)!==null&&!capture;}
+export function createPhaseDispatch(){
+ const states=new Map<string,{attempts:number;pending:boolean;sentAt:number}>();
+ return {async run(key:string,now:number,deadline:number,retryAfterMs:number,send:()=>Promise<void>){
+  const op=states.get(key)??{attempts:0,pending:false,sentAt:0};states.set(key,op);
+  if(op.pending||op.attempts>=2||now+2000>=deadline||op.attempts&&now-op.sentAt<retryAfterMs)return false;
+  op.pending=true;op.attempts++;op.sentAt=now;
+  try{await send();return true;}finally{op.pending=false;}
+ }};
+}

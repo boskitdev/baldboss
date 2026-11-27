@@ -17,24 +17,18 @@ export function createNapsterReadClient(key:string,transport:typeof fetch=fetch)
  }
  function parse<T>(schema:z.ZodType<T>,data:unknown){const p=schema.safeParse(data);if(!p.success)throw new NapsterError("invalid_response");return p.data;}
  const getSession=async(id:string)=>{const expected=providerId.parse(id);const raw=await request("/public/sessions/"+encodeURIComponent(expected));const result=sessionSchema.safeParse(raw);if(!result.success)throw new NapsterError("invalid_response",undefined,undefined,sessionValidationFields(raw));if(result.data.id!==expected)throw new NapsterError("invalid_response",undefined,undefined,["id"]);return result.data;};
+ const getSessionItems=async(id:string,maxMs=240000)=>{const until=Date.now()+Math.min(240000,Math.max(1,maxMs));
+   const expected=providerId.parse(id),all:unknown[]=[];let total:number|undefined;
+   for(let pageIndex=0;pageIndex<20;pageIndex++){
+    const left=until-Date.now();if(left<=0)throw new NapsterError("timeout");const page=parse(historyPageSchema,await request("/public/sessions/"+encodeURIComponent(expected)+"/items?pageIndex="+pageIndex+"&pageSize=100","GET",undefined,Math.min(12000,left)));
+    if(page.pageIndex!==undefined&&page.pageIndex!==pageIndex)throw new NapsterError("invalid_response");const count=page.filteredCount??page.totalCount;if(count!==undefined){if(total!==undefined&&total!==count)throw new NapsterError("invalid_response");total=count;}all.push(...page.items);if(total!==undefined&&all.length>total)throw new NapsterError("invalid_response");if(total!==undefined&&all.length===total||page.items.length<(page.pageSize??100)){if(total!==undefined&&all.length!==total)throw new NapsterError("invalid_response");return all;}
+   }throw new NapsterError("invalid_response");};
  return {
   listAgents:async()=>parse(agentListSchema,await request("/public/agents")),
   getAgent:async(id:string)=>{const expected=providerId.parse(id);const a=parse(agentDetailSchema,await request("/public/agents/"+encodeURIComponent(expected)));if(a.id!==expected)throw new NapsterError("invalid_response");return a;},
   getSession,
-  getSessionHistory:async(id:string,maxMs=240000)=>{const until=Date.now()+Math.min(240000,Math.max(1,maxMs));
-   const expected=providerId.parse(id),all:unknown[]=[];let total:number|undefined;
-   for(let pageIndex=0;pageIndex<20;pageIndex++){
-    const left=until-Date.now();if(left<=0)throw new NapsterError("timeout");const page=parse(historyPageSchema,await request("/public/sessions/"+encodeURIComponent(expected)+"/items?pageIndex="+pageIndex+"&pageSize=100","GET",undefined,Math.min(12000,left)));
-    if(page.pageIndex!==undefined&&page.pageIndex!==pageIndex)throw new NapsterError("invalid_response");
-    const count=page.filteredCount??page.totalCount;
-    if(count!==undefined){if(total!==undefined&&total!==count)throw new NapsterError("invalid_response");total=count;}
-    all.push(...page.items);if(total!==undefined&&all.length>total)throw new NapsterError("invalid_response");
-    if(total!==undefined&&all.length===total||page.items.length<(page.pageSize??100)){
-     if(total!==undefined&&all.length!==total)throw new NapsterError("invalid_response");
-     return normalizeHistoryItems(all);
-    }
-   }throw new NapsterError("invalid_response");
-  },
+  getSessionItems,
+  getSessionHistory:async(id:string,maxMs=240000)=>normalizeHistoryItems(await getSessionItems(id,maxMs)),
   // No automatic retry of non-idempotent creation.
   createConnection:async(agentId:string,sessionId:string,profile:Record<string,unknown>)=>parse(connectionSchema,await request("/public/agents/"+encodeURIComponent(providerId.parse(agentId))+"/connections","POST",{channelType:"webrtc",modality:"video",tags:{baldbossSession:z.uuid().parse(sessionId)},externalClientProfile:profile})),
   getFunction:async(id:string)=>parse(z.object({id:providerId,data:z.object({name:z.string(),description:z.string(),parameters:z.unknown()}).passthrough(),flow:z.enum(["implicit","explicit"]),prompt:z.string().nullable().optional(),url:z.string().nullable().optional(),headers:z.record(z.string(),z.string()).nullable().optional(),receiveMessages:z.boolean().optional()}).passthrough(),await request("/public/functions/"+encodeURIComponent(providerId.parse(id)))),

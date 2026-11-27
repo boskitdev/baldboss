@@ -40,7 +40,7 @@ export function createNapsterBrowserAdapter(options:Options){
  async duringAssessment<T>(work:()=>Promise<T>){const mic=current();return withTemporaryMicMute(mic,work,()=>active&&instance===mic&&ready);},
  async sendUserText(text:string){if(!text.trim()||text.length>16000)throw Error("Invalid message");const {DataChannelMessageType}=await import("@touchcastllc/napster-companion-api");current().sendCommand({type:DataChannelMessageType.SEND_MESSAGE,data:{text,role:"user",trigger_response:true}});},
  // Application state only; provider context is not an authorization boundary.
- async sendAppContext(text:string,triggerResponse=false){if(!text.trim()||text.length>16000)throw Error("Invalid context");const {DataChannelMessageType}=await import("@touchcastllc/napster-companion-api");current().sendCommand({type:DataChannelMessageType.SEND_MESSAGE,data:{text,role:"system",trigger_response:triggerResponse,delay:true}});},
+ async sendAppContext(text:string,triggerResponse=false,delay=!triggerResponse){if(!text.trim()||text.length>16000)throw Error("Invalid context");const {DataChannelMessageType}=await import("@touchcastllc/napster-companion-api");current().sendCommand({type:DataChannelMessageType.SEND_MESSAGE,data:{text,role:"system",trigger_response:triggerResponse,delay}});},
  destroy(){if(!active)return;active=false;ready=false;sink.close();const previous=instance;instance=null;previous?.destroy();options.onStatus("ended");}
  };
 }
