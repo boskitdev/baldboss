@@ -61,7 +61,7 @@ it.skipIf(!isolated)("isolated real Neon studio -> reservation -> pitch -> asses
  s=await recordResearch(owner.id,s.id,s.rowVersion+1,"research",{claim:"Synthetic claim",summary:"No real citation"});
  const v=runtimeRubricSchema.parse((s.configSnapshot as {rubric:unknown}).rubric);expect(v.items.map(i=>i.weightBps)).toEqual([3000,7000]);
  const assessment=(phase:"initial"|"final",scores:number[])=>({phase,items:v.items.map((i,k)=>({rubricItemId:i.id,status:"scored",score:scores[k],rationale:"Synthetic fixture score",evidenceIds:[]}))});
- s=await freezePitch(owner.id,s.id,s.rowVersion,"freeze",{summary:"Original proposal",fields:{price:"10"}});
+ s=await beginPitchCapture(owner.id,s.id,s.rowVersion,"capture");const captureDeadline=s.processingDeadlineAt?.getTime();const captureResult=await executeBoundTool(binding,"request_stage_transition",{reason:"User finished",proposal:{summary:"Original proposal",fields:{price:"10"}}},s.rowVersion,"freeze");expect(captureResult).toMatchObject({proposalFrozen:true});s=(await db.select().from(sessions).where(eq(sessions.id,s.id)))[0];expect(s.processingDeadlineAt?.getTime()).toBe(captureDeadline);expect(s.contextState).toMatchObject({pitchCapturePending:false});
  await expect(persistAssessment(owner.id,s.id,s.rowVersion,{...assessment("initial",[80,60]),items:[{...assessment("initial",[80,60]).items[0],evidenceIds:[randomUUID()]}]})).rejects.toThrow();
  const initial=await executeBoundTool(binding,"submit_assessment",assessment("initial",[80,60]),s.rowVersion,"initial");expect(initial).toMatchObject({score:66});
  await expect(persistAssessment(owner.id,s.id,s.rowVersion,assessment("initial",[100,100]))).rejects.toThrow();

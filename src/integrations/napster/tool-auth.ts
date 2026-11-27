@@ -4,4 +4,4 @@ export const providerToolCall=z.object({item_id:z.string().min(1).max(200),call_
 export function authenticToolHeader(value:string|null,secret:string|undefined){if(!value||!secret||secret.length<32||value.length>512)return false;const a=Buffer.from(value),b=Buffer.from(secret);return a.length===b.length&&timingSafeEqual(a,b);}
 
 // Napster rejects empty required arrays; normalize only the exact read sentinel for the three no-argument tools.
-export function normalizeProviderArguments(name:string,args:unknown){if(["get_session_state","get_evaluation_rubric","finalize_review"].includes(name)&&z.object({request:z.literal("read")}).strict().safeParse(args).success)return {};return args;}
+export function normalizeProviderArguments(name:string,args:unknown){if(typeof args==="string"&&args.length<=100000){try{const parsed:unknown=JSON.parse(args);if(parsed&&typeof parsed==="object"&&!Array.isArray(parsed))args=parsed;}catch{/* strict tool schemas reject malformed arguments */}}if(["get_session_state","get_evaluation_rubric","finalize_review"].includes(name)&&z.object({request:z.literal("read")}).strict().safeParse(args).success)return {};return args;}

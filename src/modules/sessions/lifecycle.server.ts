@@ -47,7 +47,7 @@ export async function activateIsolatedFixture(owner:string,id:string){
 }
 export async function freezePitch(owner:string,id:string,version:number,key:string,proposal:unknown){
  const content=proposalSchema.parse(proposal);
- const result=await withDatabase(db=>db.transaction(async tx=>{const s=await locked(tx,owner,id,version,key);if(isSmoke(s.configSnapshot))throw Error("Smoke test does not start evaluation");const capture=s.currentStage==="pitch"&&s.processingState==="initial_assessment"&&(s.contextState as {pitchCapturePending?:boolean}).pitchCapturePending===true;if(!capture)idle(s,"pitch");else if(!s.processingDeadlineAt||s.processingDeadlineAt<=new Date())throw Error("Proposal capture expired");
+ const result=await withDatabase(db=>db.transaction(async tx=>{const s=await locked(tx,owner,id,version,key);if(isSmoke(s.configSnapshot))throw Error("Smoke test does not start evaluation");const capture=s.currentStage==="pitch"&&s.processingState==="initial_assessment"&&(s.contextState as {pitchCapturePending?:boolean}).pitchCapturePending===true;if(!capture)idle(s,"pitch");else if(!s.processingDeadlineAt||s.processingDeadlineAt<=new Date()||Date.parse((s.contextState as {pitchCaptureDeadlineAt?:string}).pitchCaptureDeadlineAt??s.processingDeadlineAt.toISOString())<=Date.now())throw Error("Proposal capture expired");
  const evidence=await tx.select({id:researchFindings.id}).from(researchFindings).where(eq(researchFindings.sessionId,id));
  await tx.insert(proposalRevisions).values({sessionId:id,revisionNo:0,kind:"original",content,summary:content.summary,frozenAt:new Date(),timelineCutoff:s.nextTimelineSequence-1n});
  return event(tx,s,key,capture?"proposal_frozen":"processing_started",{processingState:"initial_assessment",processingDeadlineAt:capture?s.processingDeadlineAt:deadline(s,snapshot(s).meetingPolicy.assessmentHardTimeoutSeconds),contextState:{...s.contextState as object,pitchCapturePending:false,assessmentEvidenceIds:evidence.map(e=>e.id)}},{source:capture?"captured_proposal":"confirmed_or_deadline_candidate"});
@@ -154,6 +154,6 @@ export async function beginPitchCapture(owner:string,id:string,version:number,ke
  const result=await withDatabase(db=>db.transaction(async tx=>{const s=await locked(tx,owner,id,version,key);idle(s,"pitch");if(isSmoke(s.configSnapshot))throw Error("Smoke test does not start evaluation");
  const until=deadline(s,snapshot(s).meetingPolicy.assessmentHardTimeoutSeconds,true);
  if(until.getTime()-Date.now()<3000)throw Error("No safe assessment reserve");
- return event(tx,s,key,"processing_started",{processingState:"initial_assessment",processingDeadlineAt:until,contextState:{...s.contextState as object,pitchCapturePending:true,pitchCaptureBoundaryAt:new Date(Math.min(Date.now(),s.stageDeadlineAt?.getTime()??Date.now())).toISOString()}},{source:"pitch_capture"});
+ return event(tx,s,key,"processing_started",{processingState:"initial_assessment",processingDeadlineAt:until,contextState:{...s.contextState as object,pitchCapturePending:true,pitchCaptureDeadlineAt:new Date(Math.max(Date.now()+1000,until.getTime()-Math.min(10000,Math.floor((until.getTime()-Date.now())/2)))).toISOString(),pitchCaptureBoundaryAt:new Date(Math.min(Date.now(),s.stageDeadlineAt?.getTime()??Date.now())).toISOString()}},{source:"pitch_capture"});
  }));return protectStage(result,owner);
 }

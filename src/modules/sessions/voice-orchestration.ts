@@ -1,7 +1,7 @@
 // One connection-scoped control state. SDK getters are the only source of actual microphone state.
 export type MicPort={mediaState:()=>{muted:boolean}|null;mute:()=>void;unmute:()=>void};
 export function createMicOwnership(observe:(kind:string)=>void){
- let intent:boolean|null=null,system=false,actual:boolean|null=null,attempts=0,lastCommandAt=0;
+ let intent:boolean|null=null,system=false,actual:boolean|null=null,attempts=0,lastCommandAt=0,reportedFailure=false;
  function issue(port:MicPort,target:boolean,now:number){
   attempts++;lastCommandAt=now;
   try{target?port.mute():port.unmute();}catch{observe("mic_command_failed");}
@@ -11,16 +11,16 @@ export function createMicOwnership(observe:(kind:string)=>void){
    const m=port.mediaState();if(!m)return null;
    if(m.muted!==actual){actual=m.muted;observe(actual?"sdk_mute_observed":"sdk_unmute_observed");}
    if(intent===null)intent=actual;
-   if(scoring!==system){system=scoring;attempts=0;observe(system?"system_mute_requested_scoring":"system_mute_released");}
+   if(scoring!==system){system=scoring;attempts=0;reportedFailure=false;observe(system?"system_mute_requested_scoring":"system_mute_released");}
    const target=system||intent;
    // Retry a temporarily ineffective command once; do not continuously fight the SDK.
    if(actual!==target&&attempts<2&&(attempts===0||now-lastCommandAt>=750))issue(port,target,now);
-   if(actual===target)attempts=0;
+   if(actual===target){attempts=0;reportedFailure=false;}else if(attempts>=2&&now-lastCommandAt>=750&&!reportedFailure){reportedFailure=true;observe("mic_command_failed");}
    return actual;
   },
   toggle(port:MicPort,now=Date.now()){
    const m=port.mediaState();if(system||!m)return;
-   intent=!m.muted;attempts=0;observe(intent?"user_mute_requested":"user_unmute_requested");issue(port,intent,now);
+   intent=!m.muted;attempts=0;reportedFailure=false;observe(intent?"user_mute_requested":"user_unmute_requested");issue(port,intent,now);
   },
   state(){return {intent,system,actual};}
  };
@@ -28,14 +28,15 @@ export function createMicOwnership(observe:(kind:string)=>void){
 export type OpeningState="pending"|"requested"|"dispatched"|"speech_observed"|"completed"|"superseded"|"failed";
 export function createOpeningOperation(observe:(kind:string)=>void){
  let state:OpeningState="pending",attempted=false;
+ const current=():OpeningState=>state;
  function set(next:OpeningState){if(state===next)return;state=next;observe("opening_"+next);}
  return {
   state:()=>state,
   async request(send:()=>Promise<void>,canSpeak:()=>boolean){
    if(attempted||state!=="pending"||!canSpeak())return;
-   attempted=true;set("requested");try{await send();if(state==="requested")set("dispatched");}catch{if(state==="requested")set("failed");}
+   attempted=true;set("requested");try{await send();if(current()==="requested")set("dispatched");}catch{if(current()==="requested")set("failed");}
   },
-  bossSpeech(started:boolean){if(started&&(state==="requested"||state==="dispatched"||state==="pending"||state==="failed"))set("speech_observed");else if(!started&&state==="speech_observed")set("completed");},
+  bossSpeech(started:boolean,canceled=false){if(started&&(state==="requested"||state==="dispatched"||state==="pending"||state==="failed"))set("speech_observed");else if(!started&&state==="speech_observed")set(canceled?"failed":"completed");},
   userPitch(text:string){if(state==="pending"&&isSubstantivePitch(text))set("superseded");}
  };
 }
