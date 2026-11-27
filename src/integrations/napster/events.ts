@@ -35,5 +35,6 @@ export function voiceEnvelopeKind(raw:unknown){
  const m=data?.message&&typeof data.message==="object"?data.message as Record<string,unknown>:null;
  const safe=(v:unknown)=>typeof v==="string"&&/^[A-Za-z][A-Za-z0-9_-]{0,47}$/.test(v)?v:"unknown";
  const event=safe(obj?.event),role=["user","assistant","agent","system"].includes(String(m?.role))?String(m?.role):"unknown",action=["delta","completed","started","ended","canceled"].includes(String(m?.action))?String(m?.action):"unknown";
- return event+":"+role+":"+action+":"+(typeof m?.content==="string"?"text":"no-text")+":"+(normalizeVoiceEvent(raw)?"recognized":"unrecognized");
+ const tool=typeof m?.tool==="string"&&["get_session_state","get_evaluation_rubric","update_context","record_evidence","request_stage_transition","request_stage_extension","submit_assessment","propose_change","resolve_change","finalize_review","focus_review_panel"].includes(m.tool)?m.tool:null;
+ return event+(tool?":"+tool:"")+":"+role+":"+action+":"+(typeof m?.content==="string"?"text":"no-text")+":"+(normalizeVoiceEvent(raw)?"recognized":"unrecognized");
 }

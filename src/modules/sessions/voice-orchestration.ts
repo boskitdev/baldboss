@@ -25,24 +25,25 @@ export function createMicOwnership(observe:(kind:string)=>void){
   state(){return {intent,system,actual};}
  };
 }
-export type OpeningState="pending"|"requested"|"dispatched"|"speech_observed"|"completed"|"superseded"|"failed";
+export type OpeningState="pending"|"requested"|"dispatched"|"speech_observed"|"completed"|"superseded"|"failed"|"natural_response";
 export function createOpeningOperation(observe:(kind:string)=>void){
- let state:OpeningState="pending",attempted=false;
+ let state:OpeningState="pending",attempted=false,userSpoke=false,dispatchedAt=0;
  const current=():OpeningState=>state;
  function set(next:OpeningState){if(state===next)return;state=next;observe("opening_"+next);}
  return {
   state:()=>state,
   async request(send:()=>Promise<void>,canSpeak:()=>boolean){
    if(attempted||state!=="pending"||!canSpeak())return;
-   attempted=true;set("requested");try{await send();if(current()==="requested")set("dispatched");}catch{if(current()==="requested")set("failed");}
+   attempted=true;set("requested");try{await send();if(current()==="requested"){dispatchedAt=Date.now();set("dispatched");}}catch{if(current()==="requested")set("failed");}
   },
-  bossSpeech(started:boolean,canceled=false){if(started&&(state==="requested"||state==="dispatched"||state==="pending"||state==="failed"))set("speech_observed");else if(!started&&state==="speech_observed")set(canceled?"failed":"completed");},
-  userPitch(text:string){if(state==="pending"&&isSubstantivePitch(text))set("superseded");}
+  check(now=Date.now()){if(state==="dispatched"&&now-dispatchedAt>=8000)set("failed");},
+  bossSpeech(started:boolean,canceled=false){if(started&&userSpoke&&(state==="pending"||state==="failed")){set("natural_response");return;}if(started&&(state==="requested"||state==="dispatched"||state==="pending"||state==="failed"))set("speech_observed");else if(!started&&state==="speech_observed")set(canceled?"failed":"completed");},
+  userPitch(text:string){if(text.trim())userSpoke=true;if(state==="pending"&&isSubstantivePitch(text))set("superseded");}
  };
 }
 // Greetings are not substantive evidence. This only controls opening suppression / context inclusion,
 // not acceptance of a proposal or classification of its quality.
-export function isSubstantivePitch(text:string){return text.trim().split(/\s+/).length>=5;}
+export function isSubstantivePitch(text:string){const t=text.trim();return !!t&&!/^(?:hi|hey|hello|good morning|good afternoon|good evening)(?:[ ,]+(?:boss|there))?[.!?]*$/i.test(t);}
 export function operationPhase(processing:string,capture:boolean){return processing==="initial_assessment"&&capture?"pitch_capture":processing==="initial_assessment"||processing==="final_assessment"?processing:null;}
 export function isScoring(processing:string,capture:boolean){return operationPhase(processing,capture)!==null&&!capture;}
 export function createPhaseDispatch(){
