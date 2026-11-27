@@ -2,7 +2,7 @@ import "server-only";
 import {and,eq,asc} from "drizzle-orm";
 import {z} from "zod";
 import {getDatabase} from "@/integrations/database/client.server";
-import {sessions,users,proposalRevisions,researchFindings} from "@/integrations/database/schema";
+import {sessions,users,proposalRevisions,researchFindings,evaluationReports} from "@/integrations/database/schema";
 import {parseTool,toolRegistry} from "@/integrations/napster/tool-contracts";
 import {runtimeRubricSchema} from "@/modules/evaluation/engine";
 import {persistAssessment} from "@/modules/evaluation/persistence.server";
@@ -28,7 +28,7 @@ async function dispatchBoundTool(binding:Binding,name:string,args:unknown,expect
  if(!s||u?.status!=="active"||s.status!=="active"||s.rowVersion!==expectedVersion||s.expiresAt<=new Date()||(s.configSnapshot as {providerMode?:string}).providerMode!==(trusted?"napster":"isolated-test"))throw Error("Untrusted or stale provider binding");
  const rubric=runtimeRubricSchema.parse((s.configSnapshot as {rubric:unknown}).rubric),key="tool:"+invocationId;
  switch(name){
- case "get_session_state":{const revisions=await db.select({kind:proposalRevisions.kind,content:proposalRevisions.content}).from(proposalRevisions).where(eq(proposalRevisions.sessionId,s.id)).orderBy(asc(proposalRevisions.revisionNo));const evidence=await db.select().from(researchFindings).where(eq(researchFindings.sessionId,s.id));return {revisions,evidence,stage:s.currentStage,processing:s.processingState,rowVersion:s.rowVersion,contextState:{collected:(s.contextState as {collected?:unknown}).collected??{}},deadline:s.expiresAt.toISOString()};}
+ case "get_session_state":{const revisions=await db.select({kind:proposalRevisions.kind,content:proposalRevisions.content}).from(proposalRevisions).where(eq(proposalRevisions.sessionId,s.id)).orderBy(asc(proposalRevisions.revisionNo));const all=await db.select({id:researchFindings.id,claim:researchFindings.claim,summary:researchFindings.summary,sourceUrl:researchFindings.sourceUrl,sourceTitle:researchFindings.sourceTitle,verificationStatus:researchFindings.verificationStatus}).from(researchFindings).where(eq(researchFindings.sessionId,s.id));const frozen=(s.contextState as {assessmentEvidenceIds?:string[]}).assessmentEvidenceIds;const evidence=s.processingState==="initial_assessment"||s.processingState==="final_assessment"?all.filter(e=>frozen?.includes(e.id)):all;return {revisions,evidence,stage:s.currentStage,processing:s.processingState,rowVersion:s.rowVersion,contextState:{collected:(s.contextState as {collected?:unknown}).collected??{}},deadline:s.expiresAt.toISOString()};}
  case "get_evaluation_rubric":return rubric;
  case "update_context":{const v=toolRegistry.update_context.parse(parsed);return {rowVersion:(await updateContext(binding.ownerId,s.id,expectedVersion,key,v.key,v.value)).rowVersion};}
  case "record_evidence":if(trusted&&!(s.configSnapshot as {boss?:{research?:{enabled?:boolean}}}).boss?.research?.enabled)throw Error("Research disabled");return {rowVersion:(await recordResearch(binding.ownerId,s.id,expectedVersion,key,parsed)).rowVersion};
@@ -36,7 +36,7 @@ async function dispatchBoundTool(binding:Binding,name:string,args:unknown,expect
  case "propose_change":{const v=toolRegistry.propose_change.parse(parsed);const r=await proposeChange(binding.ownerId,s.id,expectedVersion,key,{fieldKey:v.fieldKey,beforeValue:v.before,afterValue:v.after,origin:"boss",kind:"revision",rubricItemIds:v.rubricItemIds});return {contributionId:r.contribution.id,rowVersion:r.session.rowVersion};}
  case "request_stage_transition":{const v=toolRegistry.request_stage_transition.parse(parsed);if(trusted&&v.proposal&&s.currentStage==="pitch"&&s.processingState==="idle"){const next=await storePitchCandidate(binding.ownerId,s.id,expectedVersion,key,v.proposal);return {accepted:false,candidateStored:true,rowVersion:next.rowVersion,reason:"Candidate saved. Wait for user-confirmed freeze or server deadline."};}return {accepted:false,reason:"Server must freeze proposal and evidence before transition"};}
  case "request_stage_extension":case "resolve_change":throw Error("Explicit user action required");
- case "finalize_review":return {reportId:(await finalizeReport(binding.ownerId,s.id)).id};
+ case "finalize_review":{if(s.currentStage!=="verdict")throw Error("Report not ready; server owns finalization");const [report]=await db.select({id:evaluationReports.id}).from(evaluationReports).where(eq(evaluationReports.sessionId,s.id));if(!report)throw Error("Report unavailable");return {reportId:report.id};}
  case "focus_review_panel":{const v=toolRegistry.focus_review_panel.parse(parsed);if(!rubric.items.some(i=>i.id===v.rubricItemId))throw Error("Foreign rubric item");return {rubricItemId:v.rubricItemId};}
  default:throw Error("Unsupported tool");
  }
