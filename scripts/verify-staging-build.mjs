@@ -45,7 +45,7 @@ const evidence=parsed.success?verifiedSettlement(parsed.data,known.provider_conn
 if(!evidence||Math.ceil(evidence.cost*1000000)!==58300)throw Error("Previous finalized billing evidence changed");
 const safeKey=x=>typeof x==="string"&&/^[a-zA-Z0-9_-]{1,80}$/.test(x)?x:null;
 const keys=x=>x&&typeof x==="object"&&!Array.isArray(x)?Object.keys(x).map(safeKey).filter(Boolean).slice(0,40):[];
-const shape=x=>({keys:keys(x),type:safeKey(x?.type),role:safeKey(x?.role??x?.message?.role),messageKeys:keys(x?.message),toolKeys:keys(x?.toolCall??x?.tool),timestampType:typeof x?.timestamp,hasId:!!(x?.id??x?.itemId??x?.item_id)});
+const shape=x=>({keys:keys(x),type:safeKey(x?.type),role:safeKey(x?.role??x?.message?.role),messageKeys:keys(x?.message),toolKeys:keys(x?.toolCall??x?.tool),timestampType:typeof x?.timestamp,timestampMagnitude:typeof x?.timestamp==="number"?(x.timestamp>=1e12?"epoch-ms-range":x.timestamp>=1e9?"epoch-seconds-range":"other"):null,textType:typeof (x?.message?.text??x?.text),textNonempty:typeof (x?.message?.text??x?.text)==="string"&&!!(x.message?.text??x.text).trim(),hasId:!!(x?.id??x?.itemId??x?.item_id)});
 const legacy=Array.isArray(raw.conversation?.items)?raw.conversation.items:[];
 console.log("BALDBOSS_CLOSED_HISTORY_ENVELOPE "+JSON.stringify({closed:true,cost:evidence.cost,closeReason:safeKey(raw.closeReason),conversationKeys:keys(raw.conversation),legacyCount:legacy.length,legacyShapes:legacy.slice(0,20).map(shape),parsedLegacy:!!parsed.data.conversation}));
 let items=[],total,complete=false;

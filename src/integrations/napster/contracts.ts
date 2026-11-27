@@ -46,8 +46,8 @@ export function validateAssessment(input:unknown,rubric:RubricContext,evidenceId
 }
 
 // Session detail legacy flat items and current /items message objects are separate from tool events.
-const historyTimestamp=z.union([z.number().finite().nonnegative().max(253402300799),z.iso.datetime({offset:true}).transform(v=>Date.parse(v)/1000)]);
-const historyRole=z.enum(["user","agent","assistant"]).transform(v=>v==="user"?"user" as const:"agent" as const);
+const historyTimestamp=z.union([z.number().finite().nonnegative().max(253402300799),z.number().finite().min(1000000000000).max(253402300799000).transform(v=>v/1000),z.iso.datetime({offset:true}).transform(v=>Date.parse(v)/1000)]);
+const historyRole=z.enum(["user","agent","assistant","User","Agent","Assistant"]).transform(v=>v.toLowerCase()==="user"?"user" as const:"agent" as const);
 const historyItemId=z.string().min(1).max(200).regex(/^[A-Za-z0-9_-]+$/);
 const historyMessage=z.object({role:historyRole,text:z.string().trim().min(1).max(16000),interrupted:z.boolean().optional()});
 const historyItem=z.object({type:z.string().optional(),id:historyItemId.optional(),itemId:historyItemId.optional(),item_id:historyItemId.optional(),timestamp:historyTimestamp,role:z.string().optional(),text:z.string().optional(),message:z.unknown().optional(),interrupted:z.boolean().optional()}).passthrough();
@@ -71,7 +71,7 @@ export function normalizeHistoryItems(values:unknown[]):HistoryResult{
   if(providerItemId){const key=JSON.stringify(turn),old=seen.get(providerItemId);if(old!==undefined){if(old!==key)throw Error("Conflicting provider item ID");continue;}seen.set(providerItemId,key);}
   result.items.push(turn);
  }
- // Stable sort preserves source order for tied timestamps. No inferred milliseconds.
+ // Stable sort preserves source order for tied timestamps. Epoch milliseconds are normalized only in the explicit high-range representation.
  result.items.sort((a,b)=>a.timestamp-b.timestamp);
  return result;
 }
