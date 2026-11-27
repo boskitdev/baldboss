@@ -8,6 +8,7 @@ import {freezePitch,freezeRevision,enterImprovement,enterVerdict,beginPitchCaptu
 import {finalizeReport} from "@/modules/reports/report.server";
 import {endControlledSession} from "./connection.server";
 import {proposalSchema} from "@/modules/evaluation/engine";
+import {needsPitchCapture} from "./compact-policy";
 import {clockPolicy,meetingTiming,activeLimit} from "./meeting-clock";
 import {reservationPolicy} from "./admission";
 // Only authenticated scheduler ingress invokes this worker. Absolute stop is a separate job.
@@ -41,10 +42,10 @@ export async function runStageWatchdog(job:DeadlineJob){
    const context=s.contextState as {pitchCandidate?:unknown;extensionDecision?:unknown};
    // Never copy private transcript turns into a shareable proposal/report. Use a structured candidate captured before the boundary, or the user brief.
    const proposal=proposalSchema.safeParse(context.pitchCandidate??{summary:s.initialBrief??"",fields:{}});
-   if(context.extensionDecision||!proposal.success||(s.configSnapshot as {supervisedMode?:unknown}).supervisedMode==="evaluation"){await beginPitchCapture(s.userId,s.id,s.rowVersion,key);console.info("BALDBOSS_PITCH_CAPTURE_STARTED",JSON.stringify({sessionId:s.id}));return;}
+   if(needsPitchCapture(proposal.success,!!context.extensionDecision,(s.configSnapshot as {supervisedMode?:unknown}).supervisedMode==="evaluation")){await beginPitchCapture(s.userId,s.id,s.rowVersion,key);console.info("BALDBOSS_PITCH_CAPTURE_STARTED",JSON.stringify({sessionId:s.id}));return;}
    const observed=await getNapsterReadClient().getSession(s.providerConnectionId);
    if(observed.status!=="started"||observed.tags?.baldbossSession!==s.id||!observed.startedAt)throw Error("Pitch history binding unresolved");
-   await freezePitch(s.userId,s.id,s.rowVersion,key,proposal.data);
+   if(!proposal.success)throw Error("Proposal unavailable");await freezePitch(s.userId,s.id,s.rowVersion,key,proposal.data);
   }else if(s.processingState==="idle"&&s.currentStage==="improvement"&&((s.stageDeadlineAt?.getTime()??Infinity)<=now||now>=reserveAt)){
    await freezeRevision(s.userId,s.id,s.rowVersion,key);
   }
