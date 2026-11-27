@@ -22,7 +22,7 @@
     "db:test:constraints": "node scripts/test-db-constraints.mjs",
     "foundation:verify:preview": "node scripts/verify-foundation-preview.mjs",
     "check:exposure": "node scripts/check-exposure.mjs",
-    "prebuild": "if [ \"$VERCEL_ENV\" = preview ] && [ \"$BALDBOSS_PREVIEW_ISOLATED\" = 1 ] && [ \"$VERCEL_GIT_COMMIT_REF\" = live-hardening ]; then npm ci --include=dev && npm run lint && npm run typecheck && npm run db:verify:source && npm run check:exposure && BALDBOSS_RUN_DB_TESTS=1 npm test && npm run db:verify; fi"
+    "prebuild": "if [ \"$VERCEL_ENV\" = preview ] && [ \"$BALDBOSS_PREVIEW_ISOLATED\" = 1 ] && [ \"$VERCEL_GIT_COMMIT_REF\" = live-hardening ]; then npm ci --include=dev && npm run lint && npm run typecheck && npm run db:verify:source && npm run check:exposure && npm install --prefix /tmp/bb-browser --no-save --no-audit --no-fund pdfjs-dist@5.4.624 @napi-rs/canvas@0.1.80 && BALDBOSS_RUN_DB_TESTS=1 BALDBOSS_RENDER_SYNTHETIC_PDF=1 npm test && node scripts/render-synthetic-pdf.mjs && npm run db:verify; fi"
   },
   "engines": {
     "node": ">=22"
