@@ -18,3 +18,5 @@ it("restores previous mic state, including failures and stale generation",async(
  muted=true;await expect(withTemporaryMicMute(mic,async()=>{throw Error("timeout");})).rejects.toThrow();expect(muted).toBe(true);
  muted=false;await withTemporaryMicMute(mic,async()=>{},()=>false);expect(muted).toBe(true);
 });
+
+it("normalizes the SDK completed action as a browser observation, not an authoritative history record",()=>{expect(normalizeVoiceEvent({event:"message_received",data:{item_id:"u",message:{role:"user",action:"completed",content:"hello"}}})).toEqual({type:"transcript",speaker:"user",state:"completed",text:"hello",providerItemId:"u"});expect(normalizeVoiceEvent({event:"message_received",data:{message:{action:"completed",content:"unattributed"}}})).toBeNull();});

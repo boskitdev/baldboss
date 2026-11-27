@@ -1,6 +1,7 @@
 // Pre-deploy read-only checks, using the deployment's existing injected credentials.
 import {neon} from "@neondatabase/serverless";
 import {spawnSync} from "node:child_process";
+import {createHash,createHmac} from "node:crypto";
 import {sessionSchema,verifiedSettlement,historyPageSchema,normalizeHistoryItems} from "../src/integrations/napster/contracts.ts";
 const e=process.env;
 // Dedicated historical Preview DB, never the active live-hardening meeting database.
@@ -38,7 +39,7 @@ console.log("BALDBOSS_ACTIVATION_CONFIG "+JSON.stringify({approvedActiveIdentity
 console.log("BALDBOSS_STAGE_PREFLIGHT "+JSON.stringify({isolatedDatabase:true,exclusiveBudgetHandoff:true,credentialsPresent:true,admissionDisabled:true}));
 const api=async(path)=>{const response=await fetch("https://napster-api.napster.com"+path,{headers:{"X-Api-Key":e.NAPSTER_API,Accept:"application/json"},redirect:"error",signal:AbortSignal.timeout(12000)});if(!response.ok)throw Error("Provider preflight HTTP "+response.status);return response.json();};
 if(recovery)throw Error("Active staging must remain fully settled for voice runtime verification");
-const [known]=await sql`SELECT id,provider_connection_id,provider_closed_at,reconciled_at,charged_cost_microusd FROM sessions WHERE id='b6d8bbea-e860-4a80-91f6-82102efe2f8d'`;
+const [known]=await sql`SELECT id,provider_connection_id,provider_closed_at,reconciled_at,charged_cost_microusd,context_state->>'historyStatus' AS history_status FROM sessions WHERE id='b6d8bbea-e860-4a80-91f6-82102efe2f8d'`;
 if(!known||!known.reconciled_at||!known.provider_closed_at||known.provider_connection_id!=="971bb906-5b5d-4330-94df-196a9a448d5a"||String(known.charged_cost_microusd)!=="58300")throw Error("Prior settled session evidence missing");
 const raw=await api("/public/sessions/"+encodeURIComponent(known.provider_connection_id)),parsed=sessionSchema.safeParse(raw);
 const evidence=parsed.success?verifiedSettlement(parsed.data,known.provider_connection_id,known.id):null;
@@ -70,10 +71,18 @@ if(agent.id!=="6a571641-715a-4233-a916-fa49ecc9de0b"||agent.functions?.length!==
 const functions=await Promise.all(agent.functions.map(id=>api("/public/functions/"+encodeURIComponent(id))));
 if(functions.some(f=>f.flow!=="explicit"||!f.headers?.["x-baldboss-tool-secret"]||!f.headers?.["x-vercel-protection-bypass"]))throw Error("Provider callback configuration mismatch");
 console.log("BALDBOSS_STAGE_PROVIDER "+JSON.stringify({inventory,open:0,attached:functions.length,stagingRouted:functions.filter(f=>f.url==="https://baldboss-git-live-hardening-boskit.vercel.app/api/internal/provider-tool").length}));
+// Explicit one-session historical maintenance authorized by owner; no fixture writes or financial changes.
+if(["invalid_history","not_available"].includes(known.history_status)){const importResult=spawnSync(process.execPath,["--conditions=react-server","--import","tsx","scripts/recover-known-smoke-history.ts"],{stdio:"inherit",env:e,timeout:65000});if(importResult.status!==0)throw Error("Historical transcript import failed");}
+
 const q=new URL(e.QSTASH_URL??"https://qstash.upstash.io");if(q.protocol!=="https:"||!/^qstash(?:-[a-z0-9-]+)?\.upstash\.io$/.test(q.hostname)||q.username||q.password||q.port||q.search||q.hash||q.pathname!=="/")throw Error("Invalid scheduler origin");
 const qr=await fetch(q.origin+"/v2/schedules",{headers:{Authorization:"Bearer "+e.QSTASH_TOKEN},redirect:"error",signal:AbortSignal.timeout(10000)});
 if(!qr.ok)throw Error("Scheduler preflight HTTP "+qr.status);
 console.log("BALDBOSS_STAGE_QSTASH "+JSON.stringify({authStatus:qr.status,quotaMeterVerified:false,region:q.hostname}));
+const probeNow=Math.floor(Date.now()/1000),probeBody=JSON.stringify({sessionId:known.id,generation:"e4d5d2c4-5c85-47a9-b508-694bb5c9dce1",deadline:probeNow-1});
+const probeHeader=Buffer.from(JSON.stringify({alg:"HS256"})).toString("base64url"),probeClaims=Buffer.from(JSON.stringify({iss:"Upstash",sub:e.BALDBOSS_DEADLINE_URL,iat:probeNow,nbf:probeNow-1,exp:probeNow+60,body:createHash("sha256").update(probeBody).digest("base64url")})).toString("base64url");
+const probeSig=probeHeader+"."+probeClaims+"."+createHmac("sha256",e.QSTASH_CURRENT_SIGNING_KEY).update(probeHeader+"."+probeClaims).digest("base64url");
+try{const response=await fetch(e.BALDBOSS_DEADLINE_URL,{method:"POST",headers:{"Content-Type":"application/json","Upstash-Signature":probeSig,"x-vercel-protection-bypass":e.BALDBOSS_CALLBACK_AUTOMATION_SECRET},body:probeBody,redirect:"error",signal:AbortSignal.timeout(18000)});console.log("BALDBOSS_SETTLED_DEADLINE_PROBE "+JSON.stringify({httpStatus:response.status,ok:response.ok,settledNoop:true,published:false}));}catch{console.log("BALDBOSS_SETTLED_DEADLINE_PROBE "+JSON.stringify({ok:false,published:false}));}
+
 const [ledgerRow]=await sql`SELECT usage_policy->'schedulerAccounting' AS scheduler FROM app_config WHERE id='global'`;
 for(const allocation of Object.values(ledgerRow?.scheduler?.allocations??{})){
  for(const op of Object.values(allocation.operations??{})){

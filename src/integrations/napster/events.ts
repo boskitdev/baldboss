@@ -3,7 +3,7 @@ const eventSchema=z.object({event:z.string().max(120),data:z.object({state:z.str
 export type VoiceEvent =
  | {type:"connection";state:"ready"|"failed"}
  | {type:"speech";speaker:"user"|"boss";state:"started"|"ended"|"canceled";providerItemId?:string}
- | {type:"transcript";speaker:"user"|"boss";state:"partial";text:string;providerItemId?:string};
+ | {type:"transcript";speaker:"user"|"boss";state:"partial"|"completed";text:string;providerItemId?:string};
 export function normalizeVoiceEvent(raw:unknown):VoiceEvent|null{
  const p=eventSchema.safeParse(raw);if(!p.success)return null;
  const {event,data}=p.data;
@@ -11,8 +11,8 @@ export function normalizeVoiceEvent(raw:unknown):VoiceEvent|null{
  if(event==="speech_started")return {type:"speech",speaker:"user",state:"started",providerItemId:data?.item_id};
  if(event==="talk_state_changed"&&(data?.state==="started"||data?.state==="ended"||data?.state==="canceled"))return {type:"speech",speaker:"boss",state:data.state,providerItemId:data.talk_id};
  const m=data?.message;
- // Only the documented delta form is accepted. Finalization is not inferred from text or quiet time.
- if(event==="message_received"&&m?.action==="delta"&&(m.role==="assistant"||m.role==="user")&&typeof m.content==="string")return {type:"transcript",speaker:m.role==="assistant"?"boss":"user",state:"partial",text:m.content,providerItemId:data?.item_id};
+ // Both SDK MessageAction values are browser observations. Neither is authoritative REST history.
+ if(event==="message_received"&&(m?.action==="delta"||m?.action==="completed")&&(m.role==="assistant"||m.role==="user")&&typeof m.content==="string")return {type:"transcript",speaker:m.role==="assistant"?"boss":"user",state:m.action==="completed"?"completed":"partial",text:m.content,providerItemId:data?.item_id};
  return null;
 }
 export function createScopedEventSink(connectionId:string,emit:(event:VoiceEvent)=>void){

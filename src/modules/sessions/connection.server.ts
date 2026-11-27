@@ -3,7 +3,7 @@ import {randomUUID} from "node:crypto";
 import {and,eq,inArray} from "drizzle-orm";
 import {z} from "zod";
 import {withDatabase} from "@/integrations/database/transaction.server";
-import {appConfig,sessions,users,usageLedger,sessionMessages,sessionEvents} from "@/integrations/database/schema";
+import {appConfig,sessions,users,usageLedger,sessionMessages,sessionEvents,auditLogs} from "@/integrations/database/schema";
 import {getNapsterReadClient} from "@/integrations/napster/client.server";
 import {verifyClearProviderInventory} from "@/integrations/napster/inventory";
 import {planFinalHistory} from "./final-history";
@@ -139,6 +139,7 @@ export async function recoverClosedHistory(owner:string,id:string,verifiedDetail
   }
   const historyStatus=history.unsupported?"partial_history":rows.length===0?"empty_history":rows.some(r=>r.stage===null)?"partial_stage_attribution":"reconciled";
   await tx.update(sessions).set({nextTimelineSequence:next,contextState:{...s.contextState as object,historyStatus},rowVersion:s.rowVersion+1,updatedAt:new Date()}).where(eq(sessions.id,id));
+  await tx.insert(auditLogs).values({actorType:"system",action:"provider-history-recovered",resourceType:"session",resourceId:id,redactedChanges:{providerConnectionId:connection,historyStatus,imported:rows.length,unattributed:rows.filter(r=>!r.stage).length},outcome:"success"});
   return {status:historyStatus,imported:rows.length,alreadyImported:false};
  }));
 }
