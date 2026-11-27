@@ -1,4 +1,5 @@
 "use server";
+import {assertStagingRequest} from "@/modules/sessions/execution-request.server";
 import {requireUser} from "@/common/server/auth";
 import {grantQuota,setAccountStatus,terminateAsAdmin,activateKillSwitch,saveGlobalSettings,enableControlledAdmission,recordSchedulerBaseline,recordSchedulerRollover} from "@/modules/admin/operations.server";
 import {reconcileSchedulerOperations} from "@/integrations/scheduler/accounting.server";
@@ -14,7 +15,7 @@ export async function operationAction(_:OperationState,form:FormData):Promise<Op
  else if(operation==="kill"){const r=await activateKillSwitch(u.id);success="Admission disabled. Resolved "+r.resolved+" of "+r.total+" controlled sessions.";}
  else if(operation==="scheduler-rollover"){await recordSchedulerRollover(u.id,{resetAt:form.get("resetAt"),externalAttempts:Number(form.get("externalAttempts")),evidence:form.get("evidence"),exclusive:form.get("exclusive")==="on"});success="Provider-reset observation recorded; prior window archived.";}
  else if(operation==="scheduler-baseline"){await recordSchedulerBaseline(u.id,{externalAttempts:Number(form.get("externalAttempts")),evidence:form.get("evidence"),exclusive:form.get("exclusive")==="on"});success="Observation recorded without quota reset.";}
- else if(operation==="scheduler-reconcile"){const r=await reconcileSchedulerOperations();success="Scheduler reconciled "+r.resolved+" of "+r.checked+" operations; uncertain capacity retained.";}
+ else if(operation==="scheduler-reconcile"){await assertStagingRequest();const r=await reconcileSchedulerOperations();success="Scheduler reconciled "+r.resolved+" of "+r.checked+" operations; uncertain capacity retained.";}
  else if(operation==="enable-controlled")await enableControlledAdmission(u.id,{mode:form.get("mode"),bossId:form.get("bossId"),clerkId:form.get("clerkId"),acceptSmoke:form.get("acceptSmoke")==="on"});
  else if(operation==="settings"){await saveGlobalSettings(u.id,JSON.parse(z.string().max(10000).parse(form.get("configuration"))));}
  revalidatePath("/admin","layout");return {success};

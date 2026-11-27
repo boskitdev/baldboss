@@ -2,6 +2,7 @@ import {expect,it,vi} from "vitest";
 import {randomUUID,createHmac,createHash} from "node:crypto";
 const mocks=vi.hoisted(()=>({stop:vi.fn(async()=>({resolved:true})),observe:vi.fn(async()=>{throw Error("Accounting unavailable");}),reconcile:vi.fn(async()=>({checked:0,resolved:0})),stage:vi.fn(async()=>undefined)}));
 vi.mock("next/server",()=>({after:vi.fn()}));
+vi.mock("server-only",()=>({}));
 vi.mock("../../src/integrations/scheduler/accounting.server",()=>({recordSchedulerCallback:mocks.observe,reconcileSchedulerOperations:mocks.reconcile}));
 vi.mock("../../src/modules/sessions/connection.server",()=>({endControlledSession:mocks.stop}));
 vi.mock("../../src/modules/sessions/stage-worker.server",()=>({runStageWatchdog:mocks.stage}));

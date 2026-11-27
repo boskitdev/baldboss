@@ -1,0 +1,14 @@
+import {beforeEach,expect,it,vi} from "vitest";
+const mock=vi.hoisted(()=>({listSessions:vi.fn(),getAgent:vi.fn(),getFunction:vi.fn(),putFunction:vi.fn(),fetch:vi.fn()}));
+vi.mock("server-only",()=>({}));
+vi.mock("../../src/integrations/napster/client.server",()=>({getNapsterReadClient:()=>mock}));
+vi.mock("../../src/modules/sessions/execution-policy",()=>({STAGING_AGENT:"existing-agent",STAGING_ORIGIN:"https://staging.example",stagingDeployment:()=>"staging-deployment"}));
+import {prepareStagingRouting} from "../../src/integrations/napster/staging-routing.server";
+import {toolRegistry} from "../../src/integrations/napster/tool-contracts";
+const ids=Object.keys(toolRegistry);
+const url="https://staging.example/api/internal/provider-tool";
+const definitions=()=>Object.fromEntries(ids.map(id=>[id,{id,data:{name:id,description:"fixture",parameters:{}},flow:"explicit",url:"https://production.example/api/internal/provider-tool",headers:{},receiveMessages:false}]));
+beforeEach(()=>{vi.resetAllMocks();vi.stubEnv("BALDBOSS_TOOL_CALLBACK_SECRET","x".repeat(64));vi.stubEnv("BALDBOSS_CALLBACK_AUTOMATION_SECRET","y".repeat(32));const data=definitions();mock.listSessions.mockResolvedValue({items:[],totalCount:0});mock.getAgent.mockResolvedValue({id:"existing-agent",functions:ids});mock.getFunction.mockImplementation(async(id:string)=>structuredClone(data[id]));mock.putFunction.mockImplementation(async(id:string,value:object)=>{Object.assign(data[id],value);});mock.fetch.mockImplementation(async(_url:string,_req:unknown)=>new Response(null,{status:401}));vi.stubGlobal("fetch",mock.fetch);});
+it("updates existing attached functions only after callback preflight; readback verifies all",async()=>{try{mock.fetch.mockResolvedValueOnce(new Response(null,{status:401})).mockResolvedValueOnce(new Response(null,{status:409})).mockResolvedValueOnce(new Response(null,{status:401}));const result=await prepareStagingRouting();expect(result.tools).toBe(11);expect(mock.putFunction).toHaveBeenCalledTimes(11);for(const id of ids)expect(mock.putFunction).toHaveBeenCalledWith(id,expect.objectContaining({url,flow:"explicit",data:expect.objectContaining({name:id})}));}finally{vi.unstubAllEnvs();vi.unstubAllGlobals();}});
+it("refuses provider mutation when inventory has an open connection",async()=>{try{mock.listSessions.mockResolvedValue({items:[{id:"other",status:"started"}],totalCount:1});await expect(prepareStagingRouting()).rejects.toThrow();expect(mock.putFunction).not.toHaveBeenCalled();expect(mock.fetch).not.toHaveBeenCalled();}finally{vi.unstubAllEnvs();vi.unstubAllGlobals();}});
+it("refuses provider mutation when callback binding check fails",async()=>{try{await expect(prepareStagingRouting()).rejects.toThrow();expect(mock.putFunction).not.toHaveBeenCalled();}finally{vi.unstubAllEnvs();vi.unstubAllGlobals();}});

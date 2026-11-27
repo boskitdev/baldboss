@@ -21,7 +21,8 @@
     "db:test": "vitest run tests/integration",
     "db:test:constraints": "node scripts/test-db-constraints.mjs",
     "foundation:verify:preview": "node scripts/verify-foundation-preview.mjs",
-    "check:exposure": "node scripts/check-exposure.mjs"
+    "check:exposure": "node scripts/check-exposure.mjs",
+    "prebuild": "node scripts/verify-staging-build.mjs"
   },
   "engines": {
     "node": ">=22"

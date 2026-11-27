@@ -12,6 +12,7 @@ import {controlledInfrastructureReady,providerHardBoundVerified,readSupervised} 
 import {checkAccounting} from "@/modules/admin/operations.server";
 const sections=["users","sessions","evaluations","usage","settings","audit"] as const;
 function money(v:bigint){return "$"+(v/1000000n).toString()+"."+(v%1000000n).toString().padStart(6,"0");}
+export const maxDuration=60;
 export default async function Operations({params,searchParams}:{params:Promise<{section:string}>;searchParams:Promise<{q?:string;status?:string;page?:string;user?:string}>}){
  await requireAdmin();const actor=await requireUser(),{section}=await params;if(!sections.some(s=>s===section))notFound();const p=await searchParams,q=(p.q??"").slice(0,100),status=(p.status??"").slice(0,80),page=Math.min(10000,Math.max(1,Math.floor(Number(p.page)||1))),limit=15,offset=(page-1)*limit,db=getDatabase(),term="%"+q+"%",base="/admin/operations/"+section;
  const paging=(n:number)=>base+"?"+new URLSearchParams({q,status,page:String(n),user:p.user??""});

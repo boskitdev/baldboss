@@ -1,4 +1,5 @@
 import {z} from "zod";
+import {stagingActivated,STAGING_BOSS} from "./execution-policy";
 import {reservationPolicy} from "./admission";
 export const CONTROLLED_TEST_CEILING=30000000n;
 export const SMOKE_SECONDS=60,SMOKE_STOP_SECONDS=45;
@@ -22,7 +23,7 @@ export function supervisedReservation(mode:SupervisedMode,raw?:string){
 }
 export function reserveBudgetAvailable(budget:bigint,charged:bigint,reserved:bigint){const cap=budget<CONTROLLED_TEST_CEILING?budget:CONTROLLED_TEST_CEILING;return cap-charged-reserved;}
 export function controlledInfrastructureReady(){return !!(process.env.NAPSTER_API&&process.env.BALDBOSS_TOOL_CALLBACK_SECRET&&process.env.QSTASH_TOKEN&&process.env.QSTASH_CURRENT_SIGNING_KEY&&process.env.QSTASH_NEXT_SIGNING_KEY&&process.env.BALDBOSS_DEADLINE_URL&&process.env.BALDBOSS_CALLBACK_AUTOMATION_SECRET);}
-export function controlledReady(usage?:unknown,clerkId?:string,bossId?:string){return process.env.VERCEL_ENV==="production"&&controlledInfrastructureReady()&&!!clerkId&&!!bossId&&supervisedAccess(usage,clerkId,bossId,process.env.BALDBOSS_TEST_CLERK_IDS);}
+export function controlledReady(usage?:unknown,clerkId?:string,bossId?:string){return stagingActivated(usage)&&bossId===STAGING_BOSS&&controlledInfrastructureReady()&&!!clerkId&&!!bossId&&supervisedAccess(usage,clerkId,bossId,process.env.BALDBOSS_TEST_CLERK_IDS);}
 export function supervisedSnapshotAllowed(snapshot:unknown,usage:unknown,clerkId:string,bossId:string,allowlist:string|undefined){
  const pinned=(snapshot as {supervisedMode?:unknown;supervisedRiskRevision?:unknown});const current=readSupervised(usage);
  return supervisedAccess(usage,clerkId,bossId,allowlist)&&pinned.supervisedMode===current?.mode&&pinned.supervisedRiskRevision===SUPERVISED_RISK_REVISION;
