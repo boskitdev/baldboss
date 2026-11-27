@@ -5,6 +5,7 @@ import {withDatabase} from "@/integrations/database/transaction.server";
 import {sessions,sessionEvents,sessionMessages,proposalRevisions,assessments,contributions,researchFindings,evaluationReports,users} from "@/integrations/database/schema";
 import {proposalSchema,applyAcceptedChanges,runtimeRubricSchema} from "@/modules/evaluation/engine";
 import {controlledReady} from "./controlled-policy";
+import {stageBoundaryJob,scheduleDeadline,schedulerConfig} from "@/integrations/scheduler/qstash";
 import {normalizeResearch} from "@/integrations/napster/contracts";
 type Db=Parameters<Parameters<typeof withDatabase>[0]>[0];type Tx=Parameters<Parameters<Db["transaction"]>[0]>[0];type Session=typeof sessions.$inferSelect;
 const keySchema=z.string().min(1).max(128);
@@ -21,7 +22,7 @@ async function locked(tx:Tx,owner:string,id:string,version:number,key:string){
 }
 async function event(tx:Tx,s:Session,key:string,type:string,patch:Partial<typeof sessions.$inferInsert>,payload:Record<string,unknown>={}){
  const now=new Date();await tx.insert(sessionEvents).values({sessionId:s.id,sequence:s.nextTimelineSequence,eventType:type,stage:patch.currentStage??s.currentStage,processingState:patch.processingState??s.processingState,payload,idempotencyKey:key,occurredAt:now});
- const [r]=await tx.update(sessions).set({...patch,rowVersion:s.rowVersion+1,nextTimelineSequence:s.nextTimelineSequence+1n,updatedAt:now}).where(eq(sessions.id,s.id)).returning();return r;
+ const [r]=await tx.update(sessions).set({...patch,rowVersion:s.rowVersion+1,nextTimelineSequence:s.nextTimelineSequence+1n,updatedAt:now}).where(eq(sessions.id,s.id)).returning();if(type==="processing_started"||type==="stage_entered"||type==="pitch_extended"){const job=stageBoundaryJob(r);if(job)await scheduleDeadline(job,schedulerConfig());}return r;
 }
 function deadline(s:Session,seconds:number,keepReserve=false){const cap=s.expiresAt.getTime()-(keepReserve?snapshot(s).reservationPolicy.finalizationReserveSeconds*1000:0);return new Date(Math.min(cap,Date.now()+seconds*1000));}
 function idle(s:Session,stage:"pitch"|"improvement"|"verdict"){if(s.currentStage!==stage||s.processingState!=="idle")throw Error("Illegal stage transition");}

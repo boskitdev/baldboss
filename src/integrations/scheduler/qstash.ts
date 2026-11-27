@@ -22,3 +22,18 @@ export async function scheduleDeadline(job:DeadlineJob,config:{token:string;url:
 
 export function schedulerConfig(){return {token:process.env.QSTASH_TOKEN??"",origin:process.env.QSTASH_URL,url:process.env.BALDBOSS_DEADLINE_URL??"",protectionHeader:process.env.BALDBOSS_CALLBACK_AUTOMATION_SECRET};}
 export function nextTick(job:DeadlineJob,now:number):DeadlineJob|null{const start=job.tickAt??Math.floor(now/1000);const at=start+10;return at<job.deadline?{sessionId:job.sessionId,generation:job.generation,deadline:job.deadline,tickAt:at}:null;}
+
+// Calculate a single actual stage boundary; the separately published absolute job is never replaced.
+export function stageBoundaryJob(s:{id:string;contextState:unknown;configSnapshot:unknown;budgetPool:string;status:string;currentStage:string;processingState:string;stageDeadlineAt:Date|null;processingDeadlineAt:Date|null;expiresAt:Date}):DeadlineJob|null{
+ if(s.status!=="active"||s.budgetPool!=="reserve"||(s.configSnapshot as {providerMode?:string}).providerMode!=="napster")return null;
+ const live=z.object({generation:z.uuid(),deadline:z.number().int().positive()}).parse((s.contextState as {live?:unknown}).live);
+ const reserve=z.object({reservationPolicy:z.object({finalizationReserveSeconds:z.number().int().positive()})}).parse(s.configSnapshot).reservationPolicy.finalizationReserveSeconds;
+ const reserveAt=s.expiresAt.getTime()-reserve*1000;
+ const processing=s.processingState==="initial_assessment"||s.processingState==="final_assessment";
+ const at=processing?s.processingDeadlineAt:s.stageDeadlineAt;
+ if(!at)throw Error("Missing stage boundary");
+ const capped=s.processingState==="initial_assessment"||!processing&&(s.currentStage==="pitch"||s.currentStage==="improvement")?Math.min(at.getTime(),reserveAt):at.getTime();
+ const tickAt=Math.ceil(capped/1000);
+ if(tickAt>=live.deadline)return null;
+ return deadlineJob.parse({sessionId:s.id,generation:live.generation,deadline:live.deadline,tickAt});
+}
