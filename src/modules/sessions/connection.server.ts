@@ -7,7 +7,9 @@ import {appConfig,sessions,users,usageLedger,sessionMessages,sessionEvents} from
 import {getNapsterReadClient} from "@/integrations/napster/client.server";
 import {planFinalHistory} from "./final-history";
 import {isSettled,sessionSchema} from "@/integrations/napster/contracts";
-import {deadlineJob,scheduleDeadline,schedulerConfig,stageBoundaryJob,type DeadlineJob} from "@/integrations/scheduler/qstash";
+import {deadlineJob,stageBoundaryJob,type DeadlineJob} from "@/integrations/scheduler/qstash";
+import {publishAccounted} from "@/integrations/scheduler/accounting.server";
+import {schedulerLedger,closeScheduler} from "@/integrations/scheduler/accounting";
 import {getPinnedAgentId} from "@/modules/bosses/configuration";
 import {meetingPolicySchema} from "@/config/policies";
 import {runtimeRubricSchema} from "@/modules/evaluation/engine";
@@ -42,7 +44,8 @@ async function settle(id:string,connectionId:string|null,actualSeconds:number,co
  if(actualSeconds||cost)await tx.insert(usageLedger).values({userId:u.id,sessionId:id,entryType:"charge",chargedDeltaSeconds:actualSeconds,chargedDeltaMicrousd:cost,budgetPool:"reserve",idempotencyKey:"charge:"+id,reasonCode:"provider_finalized",reason:"Finalized provider usage",providerReference:connectionId});
  if(s.reservedSeconds||s.reservedCostMicrousd)await tx.insert(usageLedger).values({userId:u.id,sessionId:id,entryType:"release",reservedDeltaSeconds:-s.reservedSeconds,reservedDeltaMicrousd:-s.reservedCostMicrousd,budgetPool:"reserve",idempotencyKey:"release:"+id,reasonCode:"provider_finalized",reason:"Release resolved reservation"});
  await tx.update(users).set({reservedSeconds:u.reservedSeconds-s.reservedSeconds,chargedSeconds:u.chargedSeconds+actualSeconds,updatedAt:new Date()}).where(eq(users.id,u.id));
- await tx.update(appConfig).set({reserveReservedMicrousd:g.reserveReservedMicrousd-s.reservedCostMicrousd,reserveChargedMicrousd:g.reserveChargedMicrousd+cost,updatedAt:new Date()}).where(eq(appConfig.id,"global"));
+ const ledger=closeScheduler(schedulerLedger(g.usagePolicy),id);
+ await tx.update(appConfig).set({usagePolicy:{...g.usagePolicy as object,schedulerAccounting:ledger},reserveReservedMicrousd:g.reserveReservedMicrousd-s.reservedCostMicrousd,reserveChargedMicrousd:g.reserveChargedMicrousd+cost,updatedAt:new Date()}).where(eq(appConfig.id,"global"));
  await tx.update(sessions).set({status:connectionId?"completed":"cancelled",processingState:"finalizing",nextTimelineSequence:next,contextState:{...s.contextState as object,historyStatus},reservedSeconds:0,reservedCostMicrousd:0n,consumedSeconds:actualSeconds,chargedCostMicrousd:cost,providerClosedAt:closedAt,reconciledAt:new Date(),endedAt:closedAt??new Date(),rowVersion:s.rowVersion+1}).where(eq(sessions.id,id));
  }));
 }
@@ -52,7 +55,7 @@ export async function issueControlledConnection(owner:string,id:string){
  const job={sessionId:id,generation:randomUUID(),deadline:Math.floor(s.expiresAt.getTime()/1000)};
  await tx.update(sessions).set(livePatch(s,{generation:job.generation,deadline:job.deadline,phase:"scheduling"})).where(eq(sessions.id,id));return {s,job};}));
  let scheduleId:string;
- try{scheduleId=await scheduleDeadline(claim.job,schedulerConfig());}
+ try{scheduleId=await publishAccounted(claim.job);}
  catch{await endControlledSession(id,"schedule_failed",owner);throw Error("Independent deadline unavailable");}
  const proceed=await withDatabase(db=>db.transaction(async tx=>{const {g,s,u}=await locked(tx,id,owner),p=state(s);if((g.usagePolicy as {controlledTestEnabled?:boolean}).controlledTestEnabled!==true||!p.success||p.data.generation!==claim.job.generation||p.data.phase!=="scheduling"||s.status!=="pending"||u.status!=="active"||!controlledReady()||s.expiresAt.getTime()-Date.now()<15000)return false;
  await tx.update(sessions).set(livePatch(s,{...p.data,phase:"creating",scheduleId})).where(eq(sessions.id,id));return true;}));
@@ -71,7 +74,8 @@ export async function issueControlledConnection(owner:string,id:string){
 export async function confirmControlledReady(owner:string,id:string){
  const prior=await withDatabase(db=>db.transaction(async tx=>{const {s,u,g}=await locked(tx,id,owner);if((g.usagePolicy as {controlledTestEnabled?:boolean}).controlledTestEnabled!==true||u.status!=="active"||!s.providerConnectionId||s.status!=="pending"||s.expiresAt<=new Date())throw Error("Connection unavailable");return s;}));
  const p=await getNapsterReadClient().getSession(prior.providerConnectionId!);if(p.status!=="started"||p.tags?.baldbossSession!==id)throw Error("Provider not ready");
- return withDatabase(db=>db.transaction(async tx=>{const {s,u}=await locked(tx,id,owner);if(u.status!=="active"||s.status!=="pending"||s.providerConnectionId!==p.id||s.expiresAt<=new Date())throw Error("Connection unavailable");const policy=meetingPolicySchema.parse((s.configSnapshot as {meetingPolicy:unknown}).meetingPolicy);const stageDeadlineAt=new Date(Math.min(s.expiresAt.getTime()-reservationPolicy.parse((s.configSnapshot as {reservationPolicy:unknown}).reservationPolicy).finalizationReserveSeconds*1000,Date.now()+policy.pitchSeconds*1000));const job=stageBoundaryJob({...s,status:"active",stageDeadlineAt});if(job)await scheduleDeadline(job,schedulerConfig());await tx.update(sessions).set({status:"active",startedAt:new Date(),stageDeadlineAt,rowVersion:s.rowVersion+1}).where(eq(sessions.id,id));}));
+ const job=await withDatabase(db=>db.transaction(async tx=>{const {s,u}=await locked(tx,id,owner);if(u.status!=="active"||s.status!=="pending"||s.providerConnectionId!==p.id||s.expiresAt<=new Date())throw Error("Connection unavailable");const policy=meetingPolicySchema.parse((s.configSnapshot as {meetingPolicy:unknown}).meetingPolicy);const stageDeadlineAt=new Date(Math.min(s.expiresAt.getTime()-reservationPolicy.parse((s.configSnapshot as {reservationPolicy:unknown}).reservationPolicy).finalizationReserveSeconds*1000,Date.now()+policy.pitchSeconds*1000));const job=stageBoundaryJob({...s,status:"active",stageDeadlineAt});await tx.update(sessions).set({status:"active",startedAt:new Date(),stageDeadlineAt,rowVersion:s.rowVersion+1}).where(eq(sessions.id,id));return job;}));
+ if(job)await publishAccounted(job);
 }
 async function findOrphan(id:string){const api=getNapsterReadClient(),matches:string[]=[];for(let page=0;page<20;page++){const result=await api.listSessions(page);for(const p of result.items)if(p.tags?.baldbossSession===id)matches.push(p.id);if(result.items.length<100){if(matches.length!==1)throw Error("Orphan identity unresolved");return matches[0];}}throw Error("Provider inventory incomplete");}
 export async function endControlledSession(id:string,reason:string,owner?:string,job?:DeadlineJob){

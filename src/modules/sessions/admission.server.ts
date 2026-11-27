@@ -7,7 +7,8 @@ import {buildBossSnapshot} from "@/modules/bosses/configuration";
 import {runtimeRubricSchema} from "@/modules/evaluation/engine";
 import {calculateReservation,reservationPolicy,settlementDeltas,unfinishedStatuses,type ReservationPolicy} from "./admission";
 import {controlledReady,controlledPolicy,authorizedTestIdentity,reserveBudgetAvailable} from "./controlled-policy";
-import {schedulerAllowance} from "@/integrations/scheduler/qstash";
+import {schedulerLedger,reserveScheduler} from "@/integrations/scheduler/accounting";
+import {schedulerCeiling} from "@/integrations/scheduler/accounting.server";
 import {napsterCapabilities} from "@/integrations/napster/capabilities";
 const inputSchema=z.object({bossId:z.uuid(),admissionKey:z.string().min(16).max(128),brief:z.string().max(16000).optional()}).strict();
 function isolated(){return process.env.VERCEL_ENV==="preview"&&process.env.BALDBOSS_PREVIEW_ISOLATED==="1"&&process.env.BALDBOSS_RUN_DB_TESTS==="1";}
@@ -33,11 +34,11 @@ async function reserve(ownerId:string,input:unknown,policy:ReservationPolicy,fix
  const {seconds,cost}=calculateReservation({available:u.grantedSeconds-u.chargedSeconds-u.reservedSeconds,budget:controlled?reserveBudgetAvailable(g.reserveBudgetMicrousd,g.reserveChargedMicrousd,g.reserveReservedMicrousd):g.publicBudgetMicrousd-g.publicChargedMicrousd-g.publicReservedMicrousd,unfinished:n.value,policy});
  const now=new Date(),expiresAt=new Date(now.getTime()+seconds*1000);
  const snapshot={...buildBossSnapshot(b,rubric,g.meetingPolicy),usagePolicy:g.usagePolicy,reservationPolicy:policy,providerMode:fixture?"isolated-test":"napster"};
- if(controlled){const [scheduled]=await tx.select({value:count()}).from(sessions).where(and(eq(sessions.budgetPool,"reserve"),sql`${sessions.configSnapshot}->>'providerMode' = 'napster'`));const capacity=schedulerAllowance(process.env.BALDBOSS_QSTASH_MESSAGE_CEILING,scheduled.value,snapshot.meetingPolicy.pitchMaxExtensions);if(!capacity.canAdmit)throw Error("Scheduler admission allowance exhausted");}
  const [s]=await tx.insert(sessions).values({userId:ownerId,bossId:b.id,rubricVersionId:rv.id,admissionKey:v.admissionKey,initialBrief:v.brief??null,configSnapshot:snapshot,reservedSeconds:seconds,reservedCostMicrousd:cost,budgetPool:controlled?"reserve":"public",expiresAt}).returning();
  await tx.insert(usageLedger).values({userId:ownerId,sessionId:s.id,entryType:"reserve",reservedDeltaSeconds:seconds,reservedDeltaMicrousd:cost,budgetPool:controlled?"reserve":"public",idempotencyKey:"reserve:"+s.id,reasonCode:"admission",reason:"Session reservation"});
  await tx.update(users).set({reservedSeconds:sql`${users.reservedSeconds}+${seconds}`,updatedAt:now}).where(eq(users.id,ownerId));
- await tx.update(appConfig).set(controlled?{reserveReservedMicrousd:sql`${appConfig.reserveReservedMicrousd}+${cost}`,updatedAt:now}:{publicReservedMicrousd:sql`${appConfig.publicReservedMicrousd}+${cost}`,updatedAt:now}).where(eq(appConfig.id,"global"));return s;
+ const scheduler=controlled?reserveScheduler(schedulerLedger(g.usagePolicy),s.id,schedulerCeiling()):null;
+ await tx.update(appConfig).set(controlled?{usagePolicy:{...g.usagePolicy as object,schedulerAccounting:scheduler},reserveReservedMicrousd:sql`${appConfig.reserveReservedMicrousd}+${cost}`,updatedAt:now}:{publicReservedMicrousd:sql`${appConfig.publicReservedMicrousd}+${cost}`,updatedAt:now}).where(eq(appConfig.id,"global"));return s;
  }));
 }
 // Public admission cannot be enabled by changing an environment variable or DB flag alone.

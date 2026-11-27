@@ -6,7 +6,7 @@ BaldBoss is a configuration-driven AI pitch-evaluation application. The intended
 
 ## Current release candidate
 
-The deployed application supports authenticated user history, administrator configuration, evaluation persistence, report export, and explicit report sharing. The evaluation workflow is tested with isolated Neon fixtures. **Real Napster voice, native research, explicit tool invocation, external scheduler delivery and final billing have not yet passed end-to-end acceptance. Public live admission is disabled.** Do not present fixture data as a genuine live evaluation.
+The deployed application supports authenticated user history, administrator configuration, evaluation persistence, report export, and explicit report sharing. The evaluation workflow is tested with isolated Neon fixtures. **Real Napster voice, native research, explicit tool invocation and final billing have not yet passed end-to-end acceptance. Signed external QStash delivery has been demonstrated on non-billable probes. Public live admission is disabled.** Do not present fixture data as a genuine live evaluation.
 
 ## Development
 
