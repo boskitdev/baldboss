@@ -8,7 +8,7 @@ if(e.VERCEL_ENV==="preview"&&e.VERCEL_GIT_COMMIT_REF==="product-completion"&&e.B
  const target=new URL(e.DATABASE_URL??"");
  if(!["ep-steep-dawn-bbnwxste-pooler.c-15.us-east-1.aws.neon.tech","ep-steep-dawn-bbnwxste.c-15.us-east-1.aws.neon.tech"].includes(target.hostname))throw Error("Unexpected test database");
  const testSql=neon(e.DATABASE_URL);
- const [state]=await testSql`SELECT live_enabled,reserve_reserved_microusd,(SELECT count(*)::int FROM sessions WHERE config_snapshot->>'providerMode'='napster' AND provider_connection_id IS NOT NULL) AS provider_sessions,(SELECT count(*)::int FROM sessions WHERE budget_pool='reserve' AND reconciled_at IS NULL) AS unresolved FROM app_config WHERE id='global'`;
+ const [state]=await testSql`SELECT live_enabled,reserve_reserved_microusd,(SELECT count(*)::int FROM sessions WHERE config_snapshot->>'providerMode'='napster' AND provider_connection_id IS NOT NULL AND NOT (provider_connection_id ~ '^fixture-watchdog-[0-9a-f-]{36}$' AND status='completed' AND reconciled_at IS NOT NULL AND charged_cost_microusd=0)) AS provider_sessions,(SELECT count(*)::int FROM sessions WHERE budget_pool='reserve' AND reconciled_at IS NULL) AS unresolved FROM app_config WHERE id='global'`;
  if(!state||state.live_enabled||state.provider_sessions!==0||state.unresolved!==0||String(state.reserve_reserved_microusd)!=="0")throw Error("Test branch contains live exposure");
  console.log("BALDBOSS_VOICE_ISOLATED_TEST_TARGET verified");
  for(const [cmd,args] of [["npm",["test","--","--no-file-parallelism"]],["npm",["run","db:verify"]]]){

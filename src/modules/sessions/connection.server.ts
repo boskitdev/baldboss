@@ -34,7 +34,7 @@ async function settle(id:string,connectionId:string|null,actualSeconds:number,co
  await tx.update(users).set({reservedSeconds:u.reservedSeconds-s.reservedSeconds,chargedSeconds:u.chargedSeconds+actualSeconds,updatedAt:new Date()}).where(eq(users.id,u.id));
  let usagePolicy=g.usagePolicy;try{usagePolicy={...g.usagePolicy as object,schedulerAccounting:closeScheduler(schedulerLedger(g.usagePolicy),id)};}catch{console.warn("BALDBOSS_SCHEDULER_SETTLEMENT_DEFERRED",{sessionId:id});}
  await tx.update(appConfig).set({usagePolicy,reserveReservedMicrousd:g.reserveReservedMicrousd-s.reservedCostMicrousd,reserveChargedMicrousd:g.reserveChargedMicrousd+cost,updatedAt:new Date()}).where(eq(appConfig.id,"global"));
- await tx.update(sessions).set({status:connectionId?"completed":"cancelled",processingState:"finalizing",contextState:{...s.contextState as object,historyStatus},reservedSeconds:0,reservedCostMicrousd:0n,consumedSeconds:actualSeconds,chargedCostMicrousd:cost,providerClosedAt:closedAt,startedAt:observed?.startedAt&&observed.startedAt>0?new Date(observed.startedAt*1000):s.startedAt,reconciledAt:new Date(),endedAt:closedAt??new Date(),rowVersion:s.rowVersion+1}).where(eq(sessions.id,id));
+ await tx.update(sessions).set({status:connectionId?"completed":"cancelled",processingState:"finalizing",contextState:{...s.contextState as object,...((s.contextState as {readyConfirmedAt?:string}).readyConfirmedAt?{}:s.startedAt?{readyConfirmedAt:s.startedAt.toISOString()}:{}),historyStatus},reservedSeconds:0,reservedCostMicrousd:0n,consumedSeconds:actualSeconds,chargedCostMicrousd:cost,providerClosedAt:closedAt,startedAt:observed?.startedAt&&observed.startedAt>0?new Date(observed.startedAt*1000):s.startedAt,reconciledAt:new Date(),endedAt:closedAt??new Date(),rowVersion:s.rowVersion+1}).where(eq(sessions.id,id));
  }));
 }
 export async function issueControlledConnection(owner:string,id:string){
@@ -96,7 +96,8 @@ export async function endControlledSession(id:string,reason:string,owner?:string
  // Preserve a partial report without blocking settlement if the evaluation was interrupted.
  try{await finalizeReport(claim.s.userId,id);}catch{/* report remains unavailable */}
  await settle(id,connection,seconds,cost,new Date(evidence.closedAt*1000),observed);
- // The financial transaction has committed. History recovery is independent and cannot reverse it.
+ // The financial transaction has committed. Import already verified detail history in a separate transaction; no new provider read here.
+ if(observed.conversation)try{await recoverClosedHistory(claim.s.userId,id,observed);}catch{console.warn("BALDBOSS_HISTORY_RECOVERY_DEFERRED",{sessionId:id});}
  return {resolved:true};
  }catch(error){
  console.warn("BALDBOSS_CLOSURE_UNRESOLVED",JSON.stringify({sessionId:id,kind:error instanceof NapsterError?error.kind:"binding_or_settlement",httpStatus:error instanceof NapsterError?error.status:undefined,validationFields:error instanceof NapsterError?error.validationFields:undefined}));
@@ -106,14 +107,14 @@ export async function endControlledSession(id:string,reason:string,owner?:string
 }
 export async function stopAllControlled(){const rows=await withDatabase(db=>db.select({id:sessions.id}).from(sessions).where(and(eq(sessions.budgetPool,"reserve"),inArray(sessions.status,[...unfinishedStatuses]))));let resolved=0;for(const row of rows){try{if((await endControlledSession(row.id,"kill_switch")).resolved)resolved++;}catch{/* retain reservation */}}return {total:rows.length,resolved};}
 
-export async function recoverClosedHistory(owner:string,id:string){
+export async function recoverClosedHistory(owner:string,id:string,verifiedDetail?:z.infer<typeof sessionSchema>){
  z.uuid().parse(owner);z.uuid().parse(id);
  const prior=await withDatabase(db=>db.transaction(async tx=>{const {s}=await locked(tx,id,owner);if(!s.reconciledAt||!s.providerClosedAt||s.status!=="completed"||!s.providerConnectionId)throw Error("Settled session required");return s;}));
  const connection=prior.providerConnectionId!;
- const api=getNapsterReadClient(),observed=await api.getSession(connection),evidence=verifiedSettlement(observed,connection,id);
+ const api=getNapsterReadClient(),observed=verifiedDetail??await api.getSession(connection),evidence=verifiedSettlement(observed,connection,id);
  if(!evidence||evidence.startedAt===null||!prior.providerClosedAt||prior.providerClosedAt.getTime()!==Math.round(evidence.closedAt*1000)||prior.chargedCostMicrousd!==BigInt(Math.ceil(evidence.cost*1000000)))throw Error("Closed history binding mismatch");
  let history;
- try{history=await api.getSessionHistory(connection);}catch{
+ try{history=verifiedDetail?.conversation?{items:verifiedDetail.conversation.items,unsupported:0,invalidMessages:0,toolEvents:0}:await api.getSessionHistory(connection);}catch{
   if(!observed.conversation)throw Error("Provider history unavailable");
   history={items:observed.conversation.items,unsupported:0,invalidMessages:0,toolEvents:0};
  }
