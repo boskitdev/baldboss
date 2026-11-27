@@ -1,6 +1,6 @@
 import {createHash,createHmac,timingSafeEqual} from "node:crypto";
 import {z} from "zod";
-export const deadlineJob=z.object({sessionId:z.uuid(),generation:z.uuid(),deadline:z.number().int().positive()}).strict();
+export const deadlineJob=z.object({sessionId:z.uuid(),generation:z.uuid(),deadline:z.number().int().positive(),tickAt:z.number().int().positive().optional()}).strict().refine(j=>j.tickAt===undefined||j.tickAt<j.deadline,"Tick must precede absolute deadline");
 export type DeadlineJob=z.infer<typeof deadlineJob>;
 export function verifySchedulerSignature(signature:string,body:string,url:string,keys:string[],now=Math.floor(Date.now()/1000)){
  try{
@@ -13,8 +13,11 @@ export function verifySchedulerSignature(signature:string,body:string,url:string
   const supplied=Buffer.from(mac,"base64url");return keys.filter(Boolean).some(key=>{const expected=createHmac("sha256",key).update(header+"."+payload).digest();return supplied.length===expected.length&&timingSafeEqual(supplied,expected);});
  }catch{return false;}
 }
-export async function scheduleDeadline(job:DeadlineJob,config:{token:string;url:string},transport:typeof fetch=fetch){
+export async function scheduleDeadline(job:DeadlineJob,config:{token:string;url:string;protectionHeader?:string},transport:typeof fetch=fetch){
  const data=deadlineJob.parse(job),url=new URL(config.url);if(url.protocol!=="https:"||url.username||url.password||url.search||url.hash||url.pathname!=="/api/internal/deadline"||!config.token)throw Error("Scheduler not configured");
- const r=await transport("https://qstash.upstash.io/v2/publish/"+url.href,{method:"POST",headers:{Authorization:"Bearer "+config.token,"Content-Type":"application/json","Upstash-Not-Before":String(data.deadline),"Upstash-Retries":"3","Upstash-Deduplication-Id":data.generation},body:JSON.stringify(data),redirect:"error",signal:AbortSignal.timeout(10000)});
+ const r=await transport("https://qstash.upstash.io/v2/publish/"+url.href,{method:"POST",headers:{Authorization:"Bearer "+config.token,"Content-Type":"application/json","Upstash-Not-Before":String(data.tickAt??data.deadline),"Upstash-Retries":"3","Upstash-Deduplication-Id":data.tickAt?data.generation+":tick:"+data.tickAt:data.generation,...(config.protectionHeader?{"Upstash-Forward-x-vercel-protection-bypass":config.protectionHeader}:{})},body:JSON.stringify(data),redirect:"error",signal:AbortSignal.timeout(10000)});
  if(!r.ok)throw Error("Scheduler rejected deadline");return z.object({messageId:z.string().min(1)}).parse(await r.json()).messageId;
 }
+
+export function schedulerConfig(){return {token:process.env.QSTASH_TOKEN??"",url:process.env.BALDBOSS_DEADLINE_URL??"",protectionHeader:process.env.BALDBOSS_CALLBACK_AUTOMATION_SECRET};}
+export function nextTick(job:DeadlineJob,now:number):DeadlineJob|null{const start=job.tickAt??Math.floor(now/1000);const at=start+10;return at<job.deadline?{sessionId:job.sessionId,generation:job.generation,deadline:job.deadline,tickAt:at}:null;}

@@ -23,7 +23,7 @@ async function event(tx:Tx,s:Session,key:string,type:string,patch:Partial<typeof
  const now=new Date();await tx.insert(sessionEvents).values({sessionId:s.id,sequence:s.nextTimelineSequence,eventType:type,stage:patch.currentStage??s.currentStage,processingState:patch.processingState??s.processingState,payload,idempotencyKey:key,occurredAt:now});
  const [r]=await tx.update(sessions).set({...patch,rowVersion:s.rowVersion+1,nextTimelineSequence:s.nextTimelineSequence+1n,updatedAt:now}).where(eq(sessions.id,s.id)).returning();return r;
 }
-function deadline(s:Session,seconds:number){return new Date(Math.min(s.expiresAt.getTime(),Date.now()+seconds*1000));}
+function deadline(s:Session,seconds:number,keepReserve=false){const cap=s.expiresAt.getTime()-(keepReserve?snapshot(s).reservationPolicy.finalizationReserveSeconds*1000:0);return new Date(Math.min(cap,Date.now()+seconds*1000));}
 function idle(s:Session,stage:"pitch"|"improvement"|"verdict"){if(s.currentStage!==stage||s.processingState!=="idle")throw Error("Illegal stage transition");}
 function withinStage(s:Session){if(!s.stageDeadlineAt||s.stageDeadlineAt<=new Date())throw Error("Stage deadline elapsed");}
 export async function activateIsolatedFixture(owner:string,id:string){
@@ -38,10 +38,10 @@ export async function freezePitch(owner:string,id:string,version:number,key:stri
  return event(tx,s,key,"processing_started",{processingState:"initial_assessment",processingDeadlineAt:deadline(s,snapshot(s).meetingPolicy.assessmentHardTimeoutSeconds),contextState:{...s.contextState as object,assessmentEvidenceIds:evidence.map(e=>e.id)}});
  }));
 }
-export async function enterImprovement(owner:string,id:string,version:number,key:string){
+export async function enterImprovement(owner:string,id:string,version:number,key:string,afterTimeout=false){
  return withDatabase(db=>db.transaction(async tx=>{const s=await locked(tx,owner,id,version,key);if(s.currentStage!=="pitch"||s.processingState!=="initial_assessment")throw Error("Illegal stage");
- const [a]=await tx.select().from(assessments).where(and(eq(assessments.sessionId,id),eq(assessments.phase,"initial")));if(a?.status!=="complete"||!a.finalizedAt)throw Error("Complete initial assessment required");
- return event(tx,s,key,"stage_entered",{currentStage:"improvement",processingState:"idle",processingDeadlineAt:null,stageDeadlineAt:deadline(s,snapshot(s).meetingPolicy.improvementSeconds)});
+ const [a]=await tx.select().from(assessments).where(and(eq(assessments.sessionId,id),eq(assessments.phase,"initial")));if(a?.status!=="complete"||!a.finalizedAt){if(!afterTimeout||!s.processingDeadlineAt||s.processingDeadlineAt>new Date())throw Error("Complete initial assessment required");}
+ return event(tx,s,key,"stage_entered",{currentStage:"improvement",processingState:"idle",processingDeadlineAt:null,stageDeadlineAt:deadline(s,snapshot(s).meetingPolicy.improvementSeconds,true)},{assessmentTimedOut:afterTimeout});
  }));
 }
 export async function proposeChange(owner:string,id:string,version:number,key:string,input:unknown){

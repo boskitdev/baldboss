@@ -7,7 +7,7 @@ import {appConfig,sessions,users,usageLedger,sessionMessages,sessionEvents} from
 import {getNapsterReadClient} from "@/integrations/napster/client.server";
 import {planFinalHistory} from "./final-history";
 import {isSettled,sessionSchema} from "@/integrations/napster/contracts";
-import {deadlineJob,scheduleDeadline,type DeadlineJob} from "@/integrations/scheduler/qstash";
+import {deadlineJob,scheduleDeadline,schedulerConfig,nextTick,type DeadlineJob} from "@/integrations/scheduler/qstash";
 import {getPinnedAgentId} from "@/modules/bosses/configuration";
 import {meetingPolicySchema} from "@/config/policies";
 import {runtimeRubricSchema} from "@/modules/evaluation/engine";
@@ -52,7 +52,7 @@ export async function issueControlledConnection(owner:string,id:string){
  const job={sessionId:id,generation:randomUUID(),deadline:Math.floor(s.expiresAt.getTime()/1000)};
  await tx.update(sessions).set(livePatch(s,{generation:job.generation,deadline:job.deadline,phase:"scheduling"})).where(eq(sessions.id,id));return {s,job};}));
  let scheduleId:string;
- try{scheduleId=await scheduleDeadline(claim.job,{token:process.env.QSTASH_TOKEN!,url:process.env.BALDBOSS_DEADLINE_URL!});}
+ try{scheduleId=await scheduleDeadline(claim.job,schedulerConfig());const tick=nextTick(claim.job,Date.now());if(!tick)throw Error("No stage watchdog window");await scheduleDeadline(tick,schedulerConfig());}
  catch{await endControlledSession(id,"schedule_failed",owner);throw Error("Independent deadline unavailable");}
  const proceed=await withDatabase(db=>db.transaction(async tx=>{const {g,s,u}=await locked(tx,id,owner),p=state(s);if((g.usagePolicy as {controlledTestEnabled?:boolean}).controlledTestEnabled!==true||!p.success||p.data.generation!==claim.job.generation||p.data.phase!=="scheduling"||s.status!=="pending"||u.status!=="active"||!controlledReady()||s.expiresAt.getTime()-Date.now()<15000)return false;
  await tx.update(sessions).set(livePatch(s,{...p.data,phase:"creating",scheduleId})).where(eq(sessions.id,id));return true;}));
@@ -75,12 +75,12 @@ export async function confirmControlledReady(owner:string,id:string){
 }
 async function findOrphan(id:string){const api=getNapsterReadClient(),matches:string[]=[];for(let page=0;page<20;page++){const result=await api.listSessions(page);for(const p of result.items)if(p.tags?.baldbossSession===id)matches.push(p.id);if(result.items.length<100){if(matches.length!==1)throw Error("Orphan identity unresolved");return matches[0];}}throw Error("Provider inventory incomplete");}
 export async function endControlledSession(id:string,reason:string,owner?:string,job?:DeadlineJob){
- z.uuid().parse(id);if(job)deadlineJob.parse(job);
+ z.uuid().parse(id);if(job){deadlineJob.parse(job);if(job.tickAt!==undefined)throw Error("Not an absolute deadline job");}
  const claim=await withDatabase(db=>db.transaction(async tx=>{const {s}=await locked(tx,id,owner);if(s.reconciledAt)return null;const p=state(s);
  if(job&&(!p.success||p.data.generation!==job.generation||p.data.deadline!==job.deadline))return null;
  if(job&&Date.now()<job.deadline*1000)throw Error("Deadline not reached");
  if(p.success&&(p.data.leaseUntil??0)>Date.now())throw Error("Termination already in progress");
- const live=p.success?{...p.data,leaseUntil:Date.now()+45000}:undefined;
+ const live=p.success?{...p.data,leaseUntil:Date.now()+90000}:undefined;
  await tx.update(sessions).set({...(live?livePatch(s,live):{rowVersion:s.rowVersion+1}),status:"ending",processingState:"finalizing",terminationReason:reason}).where(eq(sessions.id,id));
  return {s,p};}));
  if(!claim)return {resolved:true};let connection=claim.s.providerConnectionId;
