@@ -7,6 +7,7 @@ import {appConfig,sessions,users,usageLedger,sessionMessages,sessionEvents} from
 import {getNapsterReadClient} from "@/integrations/napster/client.server";
 import {verifyClearProviderInventory} from "@/integrations/napster/inventory";
 import {planFinalHistory} from "./final-history";
+import {NapsterError} from "@/integrations/napster/rest-core";
 import {isSettled,sessionSchema} from "@/integrations/napster/contracts";
 import {deadlineJob,stageBoundaryJob,schedulerPublishDiagnostic,type DeadlineJob} from "@/integrations/scheduler/qstash";
 import {publishAccounted} from "@/integrations/scheduler/accounting.server";
@@ -78,7 +79,9 @@ export async function issueControlledConnection(owner:string,id:string){
 }
 export async function confirmControlledReady(owner:string,id:string){
  const prior=await withDatabase(db=>db.transaction(async tx=>{const {s,u,g}=await locked(tx,id,owner);if(!controlledReady(g.usagePolicy,u.clerkUserId,s.bossId)||!supervisedSnapshotAllowed(s.configSnapshot,g.usagePolicy,u.clerkUserId,s.bossId,process.env.BALDBOSS_TEST_CLERK_IDS)||u.status!=="active"||!s.providerConnectionId||s.status!=="pending"||s.expiresAt<=new Date())throw Error("Connection unavailable");return s;}));
- const p=await getNapsterReadClient().getSession(prior.providerConnectionId!);if(p.status!=="started"||p.tags?.baldbossSession!==id)throw Error("Provider not ready");
+ const api=getNapsterReadClient();let p=await api.getSession(prior.providerConnectionId!);
+ for(let i=0;i<3&&p.status==="pending";i++){await new Promise(r=>setTimeout(r,500*(i+1)));p=await api.getSession(prior.providerConnectionId!);}
+ if(p.status!=="started"||p.tags?.baldbossSession!==id){console.warn("BALDBOSS_PROVIDER_READY_REJECTED",JSON.stringify({sessionId:id,providerStatus:p.status,tagMatches:p.tags?.baldbossSession===id,tagPresent:p.tags?.baldbossSession!==undefined}));throw Error("Provider readiness unconfirmed");}
  const job=await withDatabase(db=>db.transaction(async tx=>{const {s,u,g}=await locked(tx,id,owner);if(!controlledReady(g.usagePolicy,u.clerkUserId,s.bossId)||u.status!=="active"||s.status!=="pending"||s.providerConnectionId!==p.id||s.expiresAt<=new Date())throw Error("Connection unavailable");const policy=meetingPolicySchema.parse((s.configSnapshot as {meetingPolicy:unknown}).meetingPolicy);const stageDeadlineAt=isSmoke(s.configSnapshot)?new Date(s.expiresAt.getTime()-15000):new Date(Math.min(s.expiresAt.getTime()-reservationPolicy.parse((s.configSnapshot as {reservationPolicy:unknown}).reservationPolicy).finalizationReserveSeconds*1000,Date.now()+policy.pitchSeconds*1000));const job=stageBoundaryJob({...s,status:"active",stageDeadlineAt});await tx.update(sessions).set({status:"active",startedAt:new Date(),stageDeadlineAt,rowVersion:s.rowVersion+1}).where(eq(sessions.id,id));return job;}));
  if(job&&!isSmoke(prior.configSnapshot)){try{await publishAccounted(job);}catch{await endControlledSession(id,"stage_schedule_failed",owner);throw Error("Stage scheduler unavailable");}}
 }
@@ -98,6 +101,7 @@ export async function endControlledSession(id:string,reason:string,owner?:string
  if(!connection&&(!claim.p.success||claim.p.data.phase==="scheduling")){await settle(id,null,0,0n,null);return {resolved:true};}
  if(!connection){connection=await findOrphan(id);const recovered=connection;await withDatabase(db=>db.transaction(async tx=>{const {s}=await locked(tx,id);if(s.providerConnectionId&&s.providerConnectionId!==recovered||s.reconciledAt)throw Error("Orphan binding conflict");await tx.update(sessions).set({providerConnectionId:recovered,providerSessionId:recovered}).where(eq(sessions.id,id));}));}
  const observed=await getNapsterReadClient().terminateAndInspect(connection);
+ console.info("BALDBOSS_PROVIDER_CLOSURE_OBSERVED",JSON.stringify({sessionId:id,status:observed.status,tagMatches:observed.tags?.baldbossSession===id,tagPresent:observed.tags?.baldbossSession!==undefined,hasCost:typeof observed.cost==="number",hasStartedAt:!!observed.startedAt,hasClosedAt:!!observed.closedAt}));
  if(!isSettled(observed)||observed.tags?.baldbossSession!==id||!observed.closedAt||typeof observed.cost!=="number"||((typeof observed.startedAt!=="number"||observed.startedAt<=0)?observed.cost!==0:observed.closedAt<observed.startedAt))throw Error("Provider closure or duration unresolved");
  if((claim.s.configSnapshot as {supervisedMode?:unknown}).supervisedMode)await assertProviderInventoryClear(connection);
  const p=reservationPolicy.parse((claim.s.configSnapshot as {reservationPolicy:unknown}).reservationPolicy);
@@ -105,7 +109,8 @@ export async function endControlledSession(id:string,reason:string,owner?:string
  // Preserve a partial report without blocking settlement if the evaluation was interrupted.
  try{await finalizeReport(claim.s.userId,id);}catch{/* report remains unavailable */}
  await settle(id,connection,seconds,cost,new Date(observed.closedAt*1000),observed);return {resolved:true};
- }catch{
+ }catch(error){
+ console.warn("BALDBOSS_CLOSURE_UNRESOLVED",JSON.stringify({sessionId:id,kind:error instanceof NapsterError?error.kind:"binding_or_settlement",httpStatus:error instanceof NapsterError?error.status:undefined}));
  await withDatabase(db=>db.transaction(async tx=>{const {s}=await locked(tx,id),p=state(s);if(p.success&&!s.reconciledAt)await tx.update(sessions).set(livePatch(s,{...p.data,leaseUntil:0})).where(eq(sessions.id,id));}));
  throw Error("Provider closure unresolved; reservation retained");
  }

@@ -31,6 +31,7 @@ export function createNapsterBrowserAdapter(options:Options){
    if(!active){result.destroy();return;}instance=result;
   }catch{if(active)status("failed");throw Error("Napster connection failed");}
  },
+ mediaState(){return instance&&active&&ready?{muted:instance.isMicMuted,userTalking:instance.isUserTalking,bossTalking:instance.isAvatarSpeaking}:null;},
  mute(){current().muteMic();},unmute(){current().unmuteMic();},
  interrupt(){current().stopAvatarTalking();},
  async duringAssessment<T>(work:()=>Promise<T>){const mic=current();return withTemporaryMicMute(mic,work,()=>active&&instance===mic&&ready);},

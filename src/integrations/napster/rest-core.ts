@@ -34,6 +34,6 @@ export function createNapsterReadClient(key:string,transport:typeof fetch=fetch)
     }
     if(initial&&isSettled(initial))return initial;
     if(initial?.status!=="closed"&&initial?.status!=="failed"){try{await request("/public/connections/"+encodeURIComponent(expected),"DELETE");}catch(e){if(!(e instanceof NapsterError)||e.status===429)throw e;/* ambiguous result: inspect state rather than retry */}}
-    const observed=await getSession(expected);if(!isSettled(observed))throw new NapsterError("unsettled");return observed;}
+    for(let attempt=0;attempt<3;attempt++){const observed=await getSession(expected);if(isSettled(observed))return observed;if(observed.status==="failed")break;if(attempt<2)await new Promise(r=>setTimeout(r,300*(attempt+1)));}throw new NapsterError("unsettled");}
  };
 }
