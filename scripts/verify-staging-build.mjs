@@ -1,8 +1,23 @@
 // Pre-deploy read-only checks, using the deployment's existing injected credentials.
 import {neon} from "@neondatabase/serverless";
 import {spawnSync} from "node:child_process";
-import {sessionSchema,verifiedSettlement,sessionValidationFields} from "../src/integrations/napster/contracts.ts";
+import {sessionSchema,verifiedSettlement,historyPageSchema,normalizeHistoryItems} from "../src/integrations/napster/contracts.ts";
 const e=process.env;
+// Dedicated historical Preview DB, never the active live-hardening meeting database.
+if(e.VERCEL_ENV==="preview"&&e.VERCEL_GIT_COMMIT_REF==="product-completion"&&e.BALDBOSS_PREVIEW_ISOLATED==="1"){
+ const target=new URL(e.DATABASE_URL??"");
+ if(!["ep-steep-dawn-bbnwxste-pooler.c-15.us-east-1.aws.neon.tech","ep-steep-dawn-bbnwxste.c-15.us-east-1.aws.neon.tech"].includes(target.hostname))throw Error("Unexpected test database");
+ const testSql=neon(e.DATABASE_URL);
+ const [state]=await testSql`SELECT live_enabled,reserve_reserved_microusd,(SELECT count(*)::int FROM sessions WHERE config_snapshot->>'providerMode'='napster' AND provider_connection_id IS NOT NULL) AS provider_sessions,(SELECT count(*)::int FROM sessions WHERE budget_pool='reserve' AND reconciled_at IS NULL) AS unresolved FROM app_config WHERE id='global'`;
+ if(!state||state.live_enabled||state.provider_sessions!==0||state.unresolved!==0||String(state.reserve_reserved_microusd)!=="0")throw Error("Test branch contains live exposure");
+ console.log("BALDBOSS_VOICE_ISOLATED_TEST_TARGET verified");
+ for(const [cmd,args] of [["npm",["test","--","--no-file-parallelism"]],["npm",["run","db:verify"]]]){
+  const result=spawnSync(cmd,args,{stdio:"inherit",env:{...e,BALDBOSS_RUN_DB_TESTS:"1",BALDBOSS_LIVE_STAGING:"0"}});
+  if(result.status!==0)throw Error("Isolated DB regression failed");
+ }
+ process.exit(0);
+}
+
 if(e.VERCEL_ENV!=="preview"||e.VERCEL_GIT_COMMIT_REF!=="live-hardening"||e.BALDBOSS_LIVE_STAGING!=="1")process.exit(0);
 if(e.VERCEL_GIT_REPO_OWNER!=="boskitdev"||e.VERCEL_GIT_REPO_SLUG!=="baldboss"||e.VERCEL_BRANCH_URL!=="baldboss-git-live-hardening-boskit.vercel.app"||e.BALDBOSS_PREVIEW_ISOLATED!=="1"||e.BALDBOSS_DEADLINE_URL!=="https://baldboss-git-live-hardening-boskit.vercel.app/api/internal/deadline")throw Error("Invalid staging metadata");
 const db=new URL(e.DATABASE_URL??"");if(!["ep-long-truth-bb53huab-pooler.c-15.us-east-1.aws.neon.tech","ep-long-truth-bb53huab.c-15.us-east-1.aws.neon.tech"].includes(db.hostname))throw Error("Unexpected database");
@@ -22,14 +37,30 @@ if(!/^baldboss-[a-z0-9]+-boskit\.vercel\.app$/.test(e.VERCEL_URL??"")||e.BALDBOS
 console.log("BALDBOSS_ACTIVATION_CONFIG "+JSON.stringify({approvedActiveIdentity,toolSecretFormat:e.BALDBOSS_TOOL_CALLBACK_SECRET.length>=32&&e.BALDBOSS_TOOL_CALLBACK_SECRET.length<=512}));
 console.log("BALDBOSS_STAGE_PREFLIGHT "+JSON.stringify({isolatedDatabase:true,exclusiveBudgetHandoff:true,credentialsPresent:true,admissionDisabled:true}));
 const api=async(path)=>{const response=await fetch("https://napster-api.napster.com"+path,{headers:{"X-Api-Key":e.NAPSTER_API,Accept:"application/json"},redirect:"error",signal:AbortSignal.timeout(12000)});if(!response.ok)throw Error("Provider preflight HTTP "+response.status);return response.json();};
-if(recovery){
- const rows=await sql`SELECT id,provider_connection_id,status FROM sessions WHERE budget_pool='reserve' AND reconciled_at IS NULL`;
- const s=rows[0];if(rows.length!==1||s.status!=="ending"||!s.provider_connection_id||!/^[a-zA-Z0-9_-]{1,200}$/.test(s.provider_connection_id))throw Error("Unsafe recovery state");
- const x=await api("/public/sessions/"+encodeURIComponent(s.provider_connection_id));
- const parsed=sessionSchema.safeParse(x);const evidence=parsed.success?verifiedSettlement(parsed.data,s.provider_connection_id,s.id):null;
- console.log("BALDBOSS_RECOVERY_PARSER "+JSON.stringify({valid:parsed.success,verifiedSettlement:!!evidence,invalidFields:sessionValidationFields(x),historyStatus:parsed.success?(parsed.data.historyIssue??(parsed.data.conversation?"parsed":"absent")):"unparsed",conversationType:x.conversation===null?"null":typeof x.conversation,startedAtInteger:Number.isInteger(x.startedAt),closedAtInteger:Number.isInteger(x.closedAt),cost:evidence?.cost??null}));
- if(!evidence)throw Error("Actual provider response failed settlement validation; do not replace runtime");
+if(recovery)throw Error("Active staging must remain fully settled for voice runtime verification");
+const [known]=await sql`SELECT id,provider_connection_id,provider_closed_at,reconciled_at,charged_cost_microusd FROM sessions WHERE id='b6d8bbea-e860-4a80-91f6-82102efe2f8d'`;
+if(!known||!known.reconciled_at||!known.provider_closed_at||known.provider_connection_id!=="971bb906-5b5d-4330-94df-196a9a448d5a"||String(known.charged_cost_microusd)!=="58300")throw Error("Prior settled session evidence missing");
+const raw=await api("/public/sessions/"+encodeURIComponent(known.provider_connection_id)),parsed=sessionSchema.safeParse(raw);
+const evidence=parsed.success?verifiedSettlement(parsed.data,known.provider_connection_id,known.id):null;
+if(!evidence||Math.ceil(evidence.cost*1000000)!==58300)throw Error("Previous finalized billing evidence changed");
+const safeKey=x=>typeof x==="string"&&/^[a-zA-Z0-9_-]{1,80}$/.test(x)?x:null;
+const keys=x=>x&&typeof x==="object"&&!Array.isArray(x)?Object.keys(x).map(safeKey).filter(Boolean).slice(0,40):[];
+const shape=x=>({keys:keys(x),type:safeKey(x?.type),role:safeKey(x?.role??x?.message?.role),messageKeys:keys(x?.message),toolKeys:keys(x?.toolCall??x?.tool),timestampType:typeof x?.timestamp,hasId:!!(x?.id??x?.itemId??x?.item_id)});
+const legacy=Array.isArray(raw.conversation?.items)?raw.conversation.items:[];
+console.log("BALDBOSS_CLOSED_HISTORY_ENVELOPE "+JSON.stringify({closed:true,cost:evidence.cost,closeReason:safeKey(raw.closeReason),conversationKeys:keys(raw.conversation),legacyCount:legacy.length,legacyShapes:legacy.slice(0,20).map(shape),parsedLegacy:!!parsed.data.conversation}));
+let items=[],total,complete=false;
+for(let pageIndex=0;pageIndex<20;pageIndex++){
+ const page=historyPageSchema.parse(await api("/public/sessions/"+encodeURIComponent(known.provider_connection_id)+"/items?pageIndex="+pageIndex+"&pageSize=100"));
+ if(page.pageIndex!==undefined&&page.pageIndex!==pageIndex)throw Error("History page mismatch");
+ const count=page.filteredCount??page.totalCount;if(count!==undefined){if(total!==undefined&&total!==count)throw Error("History count changed");total=count;}
+ items.push(...page.items);if(total!==undefined&&items.length>total)throw Error("History count mismatch");
+ if(total!==undefined&&items.length===total||page.items.length<(page.pageSize??100)){if(total!==undefined&&items.length!==total)throw Error("Incomplete history");complete=true;break;}
 }
+if(!complete)throw Error("History pages incomplete");
+const normalized=normalizeHistoryItems(items);
+const tools=items.filter(x=>/tool|function/i.test(x?.type??"")).map(x=>{const t=x.toolCall??x.tool??x.functionCall??x;return {type:safeKey(x.type),name:safeKey(t.name??t.toolName??t.functionName),status:safeKey(t.status??x.status),argumentKeys:keys(t.arguments??t.input),latencyMs:typeof t.latencyMs==="number"?t.latencyMs:typeof t.durationMs==="number"?t.durationMs:null,keys:keys(t)};});
+const user=normalized.items.filter(x=>x.role==="user"),firstUser=user[0]?.timestamp;
+console.log("BALDBOSS_CLOSED_ITEMS "+JSON.stringify({total:items.length,userTurns:user.length,agentTurns:normalized.items.filter(x=>x.role==="agent").length,agentAfterUser:firstUser===undefined?null:normalized.items.filter(x=>x.role==="agent"&&x.timestamp>firstUser).length,invalidMessages:normalized.invalidMessages,unsupported:normalized.unsupported,toolEvents:normalized.toolEvents,chronology:normalized.items.slice(0,30).map(x=>({role:x.role,offsetSeconds:x.timestamp-(evidence.startedAt??x.timestamp),hasId:!!x.providerItemId})),shapes:items.slice(0,20).map(shape),tools:tools.slice(0,20)}));
 
 let inventory=0;let cleared=false;const inventoryIds=new Set();
 for(let page=0;page<20;page++){const result=await api("/public/sessions?pageSize=100&pageIndex="+page);if(!Array.isArray(result.items)||result.items.some(s=>!["closed","failed"].includes(s.status)))throw Error("Provider inventory contains unresolved session");for(const raw of result.items){const parsed=sessionSchema.safeParse(raw);if(!parsed.success||inventoryIds.has(parsed.data.id))throw Error("Provider inventory schema or identity mismatch");inventoryIds.add(parsed.data.id);}inventory+=result.items.length;if(result.items.length<100){if(result.totalCount!==undefined&&inventory!==result.totalCount)throw Error("Provider inventory incomplete");cleared=true;break;}}
@@ -49,10 +80,10 @@ for(const allocation of Object.values(ledgerRow?.scheduler?.allocations??{})){
   if(!allocation.closed||op.job.deadline>=Math.floor(Date.now()/1000))continue;
   const label="bb-"+op.job.generation+(op.job.tickAt===undefined?"-absolute":"-tick-"+op.job.tickAt);
   const filter=op.messageId?"messageId="+encodeURIComponent(op.messageId):"label="+encodeURIComponent(label);
-  try{const response=await fetch(q.origin+"/v2/logs?"+filter,{headers:{Authorization:"Bearer "+e.QSTASH_TOKEN},redirect:"error",signal:AbortSignal.timeout(10000)});const data=response.ok?await response.json():{};const logs=data.logs??data.events??[];console.log("BALDBOSS_HISTORIC_JOB "+JSON.stringify({sessionId:op.job.sessionId,kind:op.job.tickAt===undefined?"absolute":"stage",status:response.status,states:[...new Set(logs.map(x=>x.state))],paginated:!!data.cursor}));}catch{console.log("BALDBOSS_HISTORIC_JOB_UNAVAILABLE");}
+  try{const response=await fetch(q.origin+"/v2/logs?"+filter,{headers:{Authorization:"Bearer "+e.QSTASH_TOKEN},redirect:"error",signal:AbortSignal.timeout(10000)});const data=response.ok?await response.json():{};const logs=data.logs??data.events??[];console.log("BALDBOSS_HISTORIC_JOB "+JSON.stringify({sessionId:op.job.sessionId,kind:op.job.tickAt===undefined?"absolute":"stage",status:response.status,messageId:op.messageId,states:[...new Set(logs.map(x=>x.state))],events:logs.slice(0,30).map(x=>({messageId:safeKey(x.messageId)??(typeof x.messageId==="string"&&/^msg_[A-Za-z0-9_-]{1,180}$/.test(x.messageId)?x.messageId:null),state:safeKey(x.state),time:typeof x.time==="number"?x.time:typeof x.timestamp==="number"?x.timestamp:null,responseStatus:typeof x.responseStatus==="number"?x.responseStatus:null})),paginated:!!(data.cursor||data.nextCursor)}));}catch{console.log("BALDBOSS_HISTORIC_JOB_UNAVAILABLE");}
  }
 }
 for(const [cmd,args] of [["npm",["test","--","--no-file-parallelism"]],["npm",["run","db:verify"]]]){
- const result=spawnSync(cmd,args,{stdio:"inherit",env:{...e,BALDBOSS_RUN_DB_TESTS:recovery?"0":"1"}});
+ const result=spawnSync(cmd,args,{stdio:"inherit",env:{...e,BALDBOSS_RUN_DB_TESTS:"0"}});
  if(result.status!==0)throw Error("Staging regression failed");
 }

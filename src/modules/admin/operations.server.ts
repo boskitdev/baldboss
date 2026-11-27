@@ -27,10 +27,10 @@ export async function setAccountStatus(actor:string,target:string,status:"active
  z.uuid().parse(target);z.enum(["active","blocked"]).parse(status);
  const affected=await withDatabase(db=>db.transaction(async tx=>{await admin(tx,actor);const [u]=await tx.select().from(users).where(eq(users.id,target)).for("update");if(!u||u.status==="deleted"||u.role==="admin"||actor===target)throw Error("Protected account");if(u.status!==status){await tx.update(users).set({status,updatedAt:new Date()}).where(eq(users.id,target));await log(tx,actor,status==="blocked"?"block":"unblock","user",target,{from:u.status,to:status});}
  return status==="blocked"?tx.select({id:sessions.id}).from(sessions).where(and(eq(sessions.userId,target),eq(sessions.budgetPool,"reserve"),inArray(sessions.status,["pending","active","disconnected","ending"]))):[];}));
- let unresolved=0;for(const r of affected){try{await endControlledSession(r.id,"account_blocked");}catch{unresolved++;}}return {unresolved};
+ let unresolved=0;for(const r of affected){try{if(!(await endControlledSession(r.id,"account_blocked")).resolved)unresolved++;}catch{unresolved++;}}return {unresolved};
 }
 export async function terminateAsAdmin(actor:string,id:string){await withDatabase(db=>db.transaction(async tx=>{await admin(tx,actor);const [s]=await tx.select({id:sessions.id,budgetPool:sessions.budgetPool}).from(sessions).where(eq(sessions.id,z.uuid().parse(id)));if(s?.budgetPool!=="reserve")throw Error("No supported live binding");await log(tx,actor,"termination-request","session",id);}));
- let resolved=false;try{await endControlledSession(id,"administrator_requested");resolved=true;}catch{/* unresolved reservation retained */}
+ let resolved=false;try{resolved=(await endControlledSession(id,"administrator_requested")).resolved;}catch{/* unresolved reservation retained */}
  await withDatabase(db=>db.transaction(async tx=>{await admin(tx,actor);await log(tx,actor,"termination-result","session",id,{},resolved?"success":"unresolved");}));return {resolved};
 }
 export async function activateKillSwitch(actor:string){

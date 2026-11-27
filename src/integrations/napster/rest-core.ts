@@ -1,8 +1,9 @@
 import { z } from "zod";
+import {historyPageSchema,normalizeHistoryItems} from "./contracts";
 import { agentListSchema,agentDetailSchema,connectionSchema,sessionSchema,providerId,isSettled,sessionValidationFields } from "./contracts";
 const origin="https://napster-api.napster.com";
 export class NapsterError extends Error {
- constructor(public readonly kind:"configuration"|"http"|"timeout"|"transport"|"invalid_response"|"unsettled",public readonly status?:number,public readonly retryAfterSeconds?:number,public readonly validationFields?:readonly string[]){super("Napster "+kind);this.name="NapsterError";}
+ constructor(public readonly kind:"configuration"|"http"|"timeout"|"transport"|"invalid_response"|"unsettled",public readonly status?:number,public readonly retryAfterSeconds?:number,public readonly validationFields?:readonly string[],public readonly closedObservation?:{id:string;closedAt:number;sessionTag:unknown}){super("Napster "+kind);this.name="NapsterError";}
 }
 export function createNapsterReadClient(key:string,transport:typeof fetch=fetch){
  if(!key.trim())throw new NapsterError("configuration");
@@ -20,6 +21,20 @@ export function createNapsterReadClient(key:string,transport:typeof fetch=fetch)
   listAgents:async()=>parse(agentListSchema,await request("/public/agents")),
   getAgent:async(id:string)=>{const expected=providerId.parse(id);const a=parse(agentDetailSchema,await request("/public/agents/"+encodeURIComponent(expected)));if(a.id!==expected)throw new NapsterError("invalid_response");return a;},
   getSession,
+  getSessionHistory:async(id:string)=>{
+   const expected=providerId.parse(id),all:unknown[]=[];let total:number|undefined;
+   for(let pageIndex=0;pageIndex<20;pageIndex++){
+    const page=parse(historyPageSchema,await request("/public/sessions/"+encodeURIComponent(expected)+"/items?pageIndex="+pageIndex+"&pageSize=100"));
+    if(page.pageIndex!==undefined&&page.pageIndex!==pageIndex)throw new NapsterError("invalid_response");
+    const count=page.filteredCount??page.totalCount;
+    if(count!==undefined){if(total!==undefined&&total!==count)throw new NapsterError("invalid_response");total=count;}
+    all.push(...page.items);if(total!==undefined&&all.length>total)throw new NapsterError("invalid_response");
+    if(total!==undefined&&all.length===total||page.items.length<(page.pageSize??100)){
+     if(total!==undefined&&all.length!==total)throw new NapsterError("invalid_response");
+     return normalizeHistoryItems(all);
+    }
+   }throw new NapsterError("invalid_response");
+  },
   // No automatic retry of non-idempotent creation.
   createConnection:async(agentId:string,sessionId:string,profile:Record<string,unknown>)=>parse(connectionSchema,await request("/public/agents/"+encodeURIComponent(providerId.parse(agentId))+"/connections","POST",{channelType:"webrtc",modality:"video",tags:{baldbossSession:z.uuid().parse(sessionId)},externalClientProfile:profile})),
   getFunction:async(id:string)=>parse(z.object({id:providerId,data:z.object({name:z.string(),description:z.string(),parameters:z.unknown()}).passthrough(),flow:z.enum(["implicit","explicit"]),prompt:z.string().nullable().optional(),url:z.string().nullable().optional(),headers:z.record(z.string(),z.string()).nullable().optional(),receiveMessages:z.boolean().optional()}).passthrough(),await request("/public/functions/"+encodeURIComponent(providerId.parse(id)))),
@@ -34,6 +49,7 @@ export function createNapsterReadClient(key:string,transport:typeof fetch=fetch)
     }
     if(initial&&isSettled(initial))return initial;
     if(initial?.status!=="closed"&&initial?.status!=="failed"){try{await request("/public/connections/"+encodeURIComponent(expected),"DELETE");}catch(e){if(!(e instanceof NapsterError)||e.status===429)throw e;/* ambiguous result: inspect state rather than retry */}}
-    for(let attempt=0;attempt<3;attempt++){const observed=await getSession(expected);if(isSettled(observed))return observed;if(observed.status==="failed")break;if(attempt<2)await new Promise(r=>setTimeout(r,300*(attempt+1)));}throw new NapsterError("unsettled");}
+    let closedObservation:{id:string;closedAt:number;sessionTag:unknown}|undefined;
+    for(let attempt=0;attempt<3;attempt++){const observed=await getSession(expected);if(isSettled(observed))return observed;if(observed.status==="closed"&&typeof observed.closedAt==="number"&&observed.closedAt>0)closedObservation={id:observed.id,closedAt:observed.closedAt,sessionTag:observed.tags?.baldbossSession};if(observed.status==="failed")break;if(attempt<2)await new Promise(r=>setTimeout(r,300*(attempt+1)));}throw new NapsterError("unsettled",undefined,undefined,undefined,closedObservation);}
  };
 }

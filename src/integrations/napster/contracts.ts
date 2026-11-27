@@ -1,4 +1,5 @@
 import { z } from "zod";
+
 export const providerId=z.string().min(1).max(200).regex(/^[A-Za-z0-9_-]+$/);
 const text=z.string().min(1).max(16000);
 export const agentSchema=z.object({id:providerId,name:z.string(),companionId:providerId,mode:z.string().optional(),useWebSearch:z.boolean().optional(),disableIdleTimeout:z.boolean().optional(),voiceId:z.string().nullable().optional()});
@@ -8,10 +9,10 @@ export const connectionSchema=z.object({token:z.string().min(1).max(65536),conne
 // Settlement-critical fields must parse strictly; transcript metadata is an independent, optional evidence channel.
 const unixSeconds=z.union([z.number().finite().nonnegative().max(253402300799),z.iso.datetime({offset:true}).transform(v=>Date.parse(v)/1000)]);
 export const sessionCoreSchema=z.object({id:providerId,status:z.enum(["pending","started","closed","failed"]),cost:z.number().finite().nonnegative().nullable().optional(),closedAt:unixSeconds.nullable().optional(),startedAt:unixSeconds.nullable().optional(),tags:z.record(z.string(),z.unknown()).nullable().optional()});
-const conversationSchema=z.object({items:z.array(z.object({role:z.enum(["agent","user"]),text:z.string(),timestamp:z.number().finite()})).max(10000)});
+
 export const sessionSchema=sessionCoreSchema.extend({closeReason:z.unknown().optional(),conversation:z.unknown().optional()}).transform(({conversation,closeReason,...core})=>{
- const history=conversationSchema.safeParse(conversation);
- return {...core,...(history.success?{conversation:history.data}:{}),...(conversation!=null&&!history.success?{historyIssue:"invalid_history" as const}:{}),...(typeof closeReason==="string"?{closeReason}:{})};
+ const history=parseConversation(conversation);
+ return {...core,...(history?{conversation:history}:{}),...(conversation!=null&&!history?{historyIssue:"invalid_history" as const}:{}),...(typeof closeReason==="string"?{closeReason}:{})};
 });
 export function isSettled(s:z.infer<typeof sessionCoreSchema>){return s.status==="closed"&&typeof s.cost==="number"&&Number.isFinite(s.cost)&&s.cost>=0&&typeof s.closedAt==="number"&&s.closedAt>0;}
 export function verifiedSettlement(s:z.infer<typeof sessionCoreSchema>,connectionId:string,sessionId:string){
@@ -42,4 +43,39 @@ export function validateAssessment(input:unknown,rubric:RubricContext,evidenceId
  const value=assessmentSchema.parse(input),weights=new Map(rubric.items.map(i=>[i.id,i.weightBps])),seen=new Set<string>();let coverage=0,weighted=0;
  for(const i of value.items){const w=weights.get(i.rubricItemId);if(w===undefined||seen.has(i.rubricItemId))throw Error("Unknown or duplicate rubric item");seen.add(i.rubricItemId);if(i.evidenceIds.some(id=>!evidenceIds.has(id)))throw Error("Foreign evidence reference");if(i.status==="scored"&&i.score!==null){coverage+=w;weighted+=w*i.score;}}
  return {assessment:value,coverageBps:coverage,score:coverage===10000?Math.round(weighted/100)/100:null,complete:seen.size===rubric.items.length&&coverage===10000};
+}
+
+// Session detail legacy flat items and current /items message objects are separate from tool events.
+const historyTimestamp=z.union([z.number().finite().nonnegative().max(253402300799),z.iso.datetime({offset:true}).transform(v=>Date.parse(v)/1000)]);
+const historyRole=z.enum(["user","agent","assistant"]).transform(v=>v==="user"?"user" as const:"agent" as const);
+const historyItemId=z.string().min(1).max(200).regex(/^[A-Za-z0-9_-]+$/);
+const historyMessage=z.object({role:historyRole,text:z.string().trim().min(1).max(16000),interrupted:z.boolean().optional()});
+const historyItem=z.object({type:z.string().optional(),id:historyItemId.optional(),itemId:historyItemId.optional(),item_id:historyItemId.optional(),timestamp:historyTimestamp,role:z.string().optional(),text:z.string().optional(),message:z.unknown().optional(),interrupted:z.boolean().optional()}).passthrough();
+const historyEnvelope=z.object({items:z.array(z.unknown()).max(10000),totalCount:z.number().int().nonnegative().optional(),filteredCount:z.number().int().nonnegative().optional(),pageIndex:z.number().int().nonnegative().optional(),pageSize:z.number().int().positive().optional()});
+export type HistoryTurn={role:"agent"|"user";text:string;timestamp:number;providerItemId?:string;interrupted?:boolean};
+export type HistoryResult={items:HistoryTurn[];unsupported:number;invalidMessages:number;toolEvents:number};
+export const historyPageSchema=historyEnvelope;
+export function normalizeHistoryItems(values:unknown[]):HistoryResult{
+ if(values.length>10000)throw Error("History limit exceeded");
+ const result:HistoryResult={items:[],unsupported:0,invalidMessages:0,toolEvents:0};
+ const seen=new Map<string,string>();
+ for(const raw of values){
+  const parsed=historyItem.safeParse(raw);
+  if(!parsed.success){result.invalidMessages++;continue;}
+  const x=parsed.data;const hasMessage=x.message!==undefined||x.role!==undefined||x.text!==undefined;
+  if(!hasMessage){if(/tool|function/i.test(x.type??""))result.toolEvents++;else result.unsupported++;continue;}
+  const m=historyMessage.safeParse(x.message??{role:x.role,text:x.text,interrupted:x.interrupted});
+  if(!m.success){result.invalidMessages++;continue;}
+  const providerItemId=x.id??x.itemId??x.item_id;
+  const turn:HistoryTurn={role:m.data.role,text:m.data.text,timestamp:x.timestamp,...(providerItemId?{providerItemId}:{}),...(m.data.interrupted!==undefined?{interrupted:m.data.interrupted}:{})};
+  if(providerItemId){const key=JSON.stringify(turn),old=seen.get(providerItemId);if(old!==undefined){if(old!==key)throw Error("Conflicting provider item ID");continue;}seen.set(providerItemId,key);}
+  result.items.push(turn);
+ }
+ // Stable sort preserves source order for tied timestamps. No inferred milliseconds.
+ result.items.sort((a,b)=>a.timestamp-b.timestamp);
+ return result;
+}
+export function parseConversation(value:unknown){
+ const parsed=historyEnvelope.safeParse(value);if(!parsed.success)return null;
+ try{const v=normalizeHistoryItems(parsed.data.items);if(v.invalidMessages||v.unsupported||v.toolEvents)return null;return {items:v.items};}catch{return null;}
 }

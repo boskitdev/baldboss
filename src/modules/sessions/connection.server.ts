@@ -28,27 +28,13 @@ async function locked(tx:Tx,id:string,owner?:string){const [g]=await tx.select()
 async function settle(id:string,connectionId:string|null,actualSeconds:number,cost:bigint,closedAt:Date|null,observed?:z.infer<typeof sessionSchema>){
  return withDatabase(db=>db.transaction(async tx=>{const {g,u,s}=await locked(tx,id);if(s.reconciledAt)return;if(s.status!=="ending"||s.providerConnectionId!==connectionId)throw Error("Settlement binding changed");
  if(connectionId&&!closedAt||!connectionId&&(actualSeconds||cost!==0n)||!Number.isSafeInteger(actualSeconds)||actualSeconds<0||cost<0n||u.reservedSeconds<s.reservedSeconds||g.reserveReservedMicrousd<s.reservedCostMicrousd)throw Error("Settlement unresolved");
- let next=s.nextTimelineSequence,historyStatus=observed?.historyIssue??"not_available";
- if(observed?.conversation&&observed.startedAt&&observed.closedAt){
-  const transitions=await tx.select().from(sessionEvents).where(and(eq(sessionEvents.sessionId,id),eq(sessionEvents.eventType,"stage_entered")));
-  const boundaries=[{stage:"pitch" as const,at:new Date(observed.startedAt*1000)},...transitions.flatMap(e=>e.stage?[{stage:e.stage,at:e.occurredAt}]:[])];
-  let rows:ReturnType<typeof planFinalHistory>|null=null;try{rows=planFinalHistory(observed.id,observed.conversation.items,observed.startedAt,observed.closedAt,boundaries);}catch{historyStatus="invalid_history";}
-  if(rows){
-   const prior=await tx.select({id:sessionMessages.providerEventId}).from(sessionMessages).where(eq(sessionMessages.sessionId,id));
-   // Existing live-final events cannot safely be matched to history-only IDs. Preserve them, flag reconciliation instead of duplicating.
-   if(prior.some(x=>!x.id?.startsWith("history:")))historyStatus="existing_final_turns_unmatched";
-   else {for(const row of rows){if(row.stage)await tx.insert(sessionMessages).values({sessionId:id,sequence:next++,speaker:row.speaker,stage:row.stage,content:row.text,startedAt:row.at,providerEventId:row.id,providerOrderKey:String(row.index),lateArrival:true}).onConflictDoNothing();
-    else await tx.insert(sessionEvents).values({sessionId:id,sequence:next++,eventType:"provider_history_unattributed",stage:null,providerEventId:row.id,idempotencyKey:row.id,payload:{speaker:row.speaker,text:row.text,historyIndex:row.index},occurredAt:row.at}).onConflictDoNothing();}
-    historyStatus=rows.length===0?"empty_history":rows.some(r=>r.stage===null)?"partial_stage_attribution":"reconciled";
-   }
-  }
- }
+ const historyStatus=observed?.historyIssue??"not_available";
  if(actualSeconds||cost)await tx.insert(usageLedger).values({userId:u.id,sessionId:id,entryType:"charge",chargedDeltaSeconds:actualSeconds,chargedDeltaMicrousd:cost,budgetPool:"reserve",idempotencyKey:"charge:"+id,reasonCode:"provider_finalized",reason:"Finalized provider usage",providerReference:connectionId});
  if(s.reservedSeconds||s.reservedCostMicrousd)await tx.insert(usageLedger).values({userId:u.id,sessionId:id,entryType:"release",reservedDeltaSeconds:-s.reservedSeconds,reservedDeltaMicrousd:-s.reservedCostMicrousd,budgetPool:"reserve",idempotencyKey:"release:"+id,reasonCode:"provider_finalized",reason:"Release resolved reservation"});
  await tx.update(users).set({reservedSeconds:u.reservedSeconds-s.reservedSeconds,chargedSeconds:u.chargedSeconds+actualSeconds,updatedAt:new Date()}).where(eq(users.id,u.id));
- const ledger=closeScheduler(schedulerLedger(g.usagePolicy),id);
- await tx.update(appConfig).set({usagePolicy:{...g.usagePolicy as object,schedulerAccounting:ledger},reserveReservedMicrousd:g.reserveReservedMicrousd-s.reservedCostMicrousd,reserveChargedMicrousd:g.reserveChargedMicrousd+cost,updatedAt:new Date()}).where(eq(appConfig.id,"global"));
- await tx.update(sessions).set({status:connectionId?"completed":"cancelled",processingState:"finalizing",nextTimelineSequence:next,contextState:{...s.contextState as object,historyStatus},reservedSeconds:0,reservedCostMicrousd:0n,consumedSeconds:actualSeconds,chargedCostMicrousd:cost,providerClosedAt:closedAt,startedAt:observed?.startedAt&&observed.startedAt>0?new Date(observed.startedAt*1000):s.startedAt,reconciledAt:new Date(),endedAt:closedAt??new Date(),rowVersion:s.rowVersion+1}).where(eq(sessions.id,id));
+ let usagePolicy=g.usagePolicy;try{usagePolicy={...g.usagePolicy as object,schedulerAccounting:closeScheduler(schedulerLedger(g.usagePolicy),id)};}catch{console.warn("BALDBOSS_SCHEDULER_SETTLEMENT_DEFERRED",{sessionId:id});}
+ await tx.update(appConfig).set({usagePolicy,reserveReservedMicrousd:g.reserveReservedMicrousd-s.reservedCostMicrousd,reserveChargedMicrousd:g.reserveChargedMicrousd+cost,updatedAt:new Date()}).where(eq(appConfig.id,"global"));
+ await tx.update(sessions).set({status:connectionId?"completed":"cancelled",processingState:"finalizing",contextState:{...s.contextState as object,historyStatus},reservedSeconds:0,reservedCostMicrousd:0n,consumedSeconds:actualSeconds,chargedCostMicrousd:cost,providerClosedAt:closedAt,startedAt:observed?.startedAt&&observed.startedAt>0?new Date(observed.startedAt*1000):s.startedAt,reconciledAt:new Date(),endedAt:closedAt??new Date(),rowVersion:s.rowVersion+1}).where(eq(sessions.id,id));
  }));
 }
 export async function issueControlledConnection(owner:string,id:string){
@@ -77,12 +63,13 @@ export async function issueControlledConnection(owner:string,id:string){
  await tx.update(sessions).set({...livePatch(s,{...p.data,phase:"bound"}),providerConnectionId:grant.connection.id,providerSessionId:grant.connection.id,status:allowed?"pending":"ending"}).where(eq(sessions.id,id));return allowed;}));
  if(!deliver){await endControlledSession(id,"connection_cancelled",owner);throw Error("Connection deadline elapsed");}return grant;
 }
-export async function confirmControlledReady(owner:string,id:string){
- const prior=await withDatabase(db=>db.transaction(async tx=>{const {s,u,g}=await locked(tx,id,owner);if(!controlledReady(g.usagePolicy,u.clerkUserId,s.bossId)||!supervisedSnapshotAllowed(s.configSnapshot,g.usagePolicy,u.clerkUserId,s.bossId,process.env.BALDBOSS_TEST_CLERK_IDS)||u.status!=="active"||!s.providerConnectionId||s.status!=="pending"||s.expiresAt<=new Date())throw Error("Connection unavailable");return s;}));
+export async function confirmControlledReady(owner:string,id:string,connectionId?:string){
+ const prior=await withDatabase(db=>db.transaction(async tx=>{const {s,u,g}=await locked(tx,id,owner);if(!controlledReady(g.usagePolicy,u.clerkUserId,s.bossId)||!supervisedSnapshotAllowed(s.configSnapshot,g.usagePolicy,u.clerkUserId,s.bossId,process.env.BALDBOSS_TEST_CLERK_IDS)||u.status!=="active"||!s.providerConnectionId||(connectionId!==undefined&&s.providerConnectionId!==connectionId)||!["pending","active"].includes(s.status)||s.expiresAt<=new Date())throw Error("Connection unavailable");return s;}));
+ if(prior.status==="active")return;
  const api=getNapsterReadClient();let p=await api.getSession(prior.providerConnectionId!);
  for(let i=0;i<3&&p.status==="pending";i++){await new Promise(r=>setTimeout(r,500*(i+1)));p=await api.getSession(prior.providerConnectionId!);}
  if(p.status!=="started"||p.tags?.baldbossSession!==id){console.warn("BALDBOSS_PROVIDER_READY_REJECTED",JSON.stringify({sessionId:id,providerStatus:p.status,tagMatches:p.tags?.baldbossSession===id,tagPresent:p.tags?.baldbossSession!==undefined}));throw Error("Provider readiness unconfirmed");}
- const job=await withDatabase(db=>db.transaction(async tx=>{const {s,u,g}=await locked(tx,id,owner);if(!controlledReady(g.usagePolicy,u.clerkUserId,s.bossId)||u.status!=="active"||s.status!=="pending"||s.providerConnectionId!==p.id||s.expiresAt<=new Date())throw Error("Connection unavailable");const policy=meetingPolicySchema.parse((s.configSnapshot as {meetingPolicy:unknown}).meetingPolicy);const stageDeadlineAt=isSmoke(s.configSnapshot)?new Date(s.expiresAt.getTime()-15000):new Date(Math.min(s.expiresAt.getTime()-reservationPolicy.parse((s.configSnapshot as {reservationPolicy:unknown}).reservationPolicy).finalizationReserveSeconds*1000,Date.now()+policy.pitchSeconds*1000));const job=stageBoundaryJob({...s,status:"active",stageDeadlineAt});await tx.update(sessions).set({status:"active",startedAt:new Date(),stageDeadlineAt,rowVersion:s.rowVersion+1}).where(eq(sessions.id,id));return job;}));
+ const job=await withDatabase(db=>db.transaction(async tx=>{const {s,u,g}=await locked(tx,id,owner);if(!controlledReady(g.usagePolicy,u.clerkUserId,s.bossId)||!supervisedSnapshotAllowed(s.configSnapshot,g.usagePolicy,u.clerkUserId,s.bossId,process.env.BALDBOSS_TEST_CLERK_IDS)||u.status!=="active"||!["pending","active"].includes(s.status)||s.providerConnectionId!==p.id||s.expiresAt<=new Date())throw Error("Connection unavailable");if(s.status==="active")return null;const policy=meetingPolicySchema.parse((s.configSnapshot as {meetingPolicy:unknown}).meetingPolicy);const stageDeadlineAt=isSmoke(s.configSnapshot)?new Date(s.expiresAt.getTime()-15000):new Date(Math.min(s.expiresAt.getTime()-reservationPolicy.parse((s.configSnapshot as {reservationPolicy:unknown}).reservationPolicy).finalizationReserveSeconds*1000,Date.now()+policy.pitchSeconds*1000));const job=stageBoundaryJob({...s,status:"active",stageDeadlineAt});await tx.update(sessions).set({status:"active",startedAt:typeof p.startedAt==="number"&&p.startedAt>0?new Date(p.startedAt*1000):new Date(),stageDeadlineAt,contextState:{...s.contextState as object,readyConfirmedAt:new Date().toISOString()},rowVersion:s.rowVersion+1}).where(eq(sessions.id,id));return job;}));
  if(job&&!isSmoke(prior.configSnapshot)){try{await publishAccounted(job);}catch{await endControlledSession(id,"stage_schedule_failed",owner);throw Error("Stage scheduler unavailable");}}
 }
 export async function assertProviderInventoryClear(exceptClosedId?:string){const api=getNapsterReadClient();return verifyClearProviderInventory(page=>api.listSessions(page),exceptClosedId);}
@@ -108,11 +95,49 @@ export async function endControlledSession(id:string,reason:string,owner?:string
  const seconds=evidence.startedAt!==null?Math.ceil((evidence.closedAt-evidence.startedAt)/p.billingGranularitySeconds)*p.billingGranularitySeconds:0,cost=BigInt(Math.ceil(evidence.cost*1000000));
  // Preserve a partial report without blocking settlement if the evaluation was interrupted.
  try{await finalizeReport(claim.s.userId,id);}catch{/* report remains unavailable */}
- await settle(id,connection,seconds,cost,new Date(evidence.closedAt*1000),observed);return {resolved:true};
+ await settle(id,connection,seconds,cost,new Date(evidence.closedAt*1000),observed);
+ // The financial transaction has committed. History recovery is independent and cannot reverse it.
+ return {resolved:true};
  }catch(error){
  console.warn("BALDBOSS_CLOSURE_UNRESOLVED",JSON.stringify({sessionId:id,kind:error instanceof NapsterError?error.kind:"binding_or_settlement",httpStatus:error instanceof NapsterError?error.status:undefined,validationFields:error instanceof NapsterError?error.validationFields:undefined}));
- await withDatabase(db=>db.transaction(async tx=>{const {s}=await locked(tx,id),p=state(s);if(p.success&&!s.reconciledAt)await tx.update(sessions).set(livePatch(s,{...p.data,leaseUntil:0})).where(eq(sessions.id,id));}));
+ await withDatabase(db=>db.transaction(async tx=>{const {s}=await locked(tx,id),p=state(s);const observed=error instanceof NapsterError?error.closedObservation:undefined;const closure=observed&&observed.id===s.providerConnectionId&&observed.sessionTag===id?new Date(observed.closedAt*1000):null;if(p.success&&!s.reconciledAt)await tx.update(sessions).set({...livePatch(s,{...p.data,leaseUntil:0}),...(closure?{providerClosedAt:closure}:{})}).where(eq(sessions.id,id));}));
  throw Error("Provider closure unresolved; reservation retained");
  }
 }
-export async function stopAllControlled(){const rows=await withDatabase(db=>db.select({id:sessions.id}).from(sessions).where(and(eq(sessions.budgetPool,"reserve"),inArray(sessions.status,[...unfinishedStatuses]))));let resolved=0;for(const row of rows){try{await endControlledSession(row.id,"kill_switch");resolved++;}catch{/* retain reservation */}}return {total:rows.length,resolved};}
+export async function stopAllControlled(){const rows=await withDatabase(db=>db.select({id:sessions.id}).from(sessions).where(and(eq(sessions.budgetPool,"reserve"),inArray(sessions.status,[...unfinishedStatuses]))));let resolved=0;for(const row of rows){try{if((await endControlledSession(row.id,"kill_switch")).resolved)resolved++;}catch{/* retain reservation */}}return {total:rows.length,resolved};}
+
+export async function recoverClosedHistory(owner:string,id:string){
+ z.uuid().parse(owner);z.uuid().parse(id);
+ const prior=await withDatabase(db=>db.transaction(async tx=>{const {s}=await locked(tx,id,owner);if(!s.reconciledAt||!s.providerClosedAt||s.status!=="completed"||!s.providerConnectionId)throw Error("Settled session required");return s;}));
+ const connection=prior.providerConnectionId!;
+ const api=getNapsterReadClient(),observed=await api.getSession(connection),evidence=verifiedSettlement(observed,connection,id);
+ if(!evidence||evidence.startedAt===null||!prior.providerClosedAt||prior.providerClosedAt.getTime()!==Math.round(evidence.closedAt*1000)||prior.chargedCostMicrousd!==BigInt(Math.ceil(evidence.cost*1000000)))throw Error("Closed history binding mismatch");
+ let history;
+ try{history=await api.getSessionHistory(connection);}catch{
+  if(!observed.conversation)throw Error("Provider history unavailable");
+  history={items:observed.conversation.items,unsupported:0,invalidMessages:0,toolEvents:0};
+ }
+ if(history.invalidMessages)throw Error("Provider message shape unresolved");
+ return withDatabase(db=>db.transaction(async tx=>{
+  const {s}=await locked(tx,id,owner);
+  if(s.providerConnectionId!==connection||!s.reconciledAt||s.reconciledAt.getTime()!==prior.reconciledAt!.getTime()||s.chargedCostMicrousd!==prior.chargedCostMicrousd)throw Error("Closed history binding changed");
+  const oldStatus=(s.contextState as {historyStatus?:string}).historyStatus;
+  if(oldStatus==="reconciled"||oldStatus==="partial_stage_attribution"||oldStatus==="partial_history"||oldStatus==="empty_history")return {status:oldStatus,imported:0,alreadyImported:true};
+  const transitions=await tx.select().from(sessionEvents).where(and(eq(sessionEvents.sessionId,id),eq(sessionEvents.eventType,"stage_entered")));
+  // An old provider startedAt does not prove the app was active. Only actual app stage evidence can attribute.
+  const confirmed=(s.contextState as {readyConfirmedAt?:unknown}).readyConfirmedAt;
+  const boundaries=[...(typeof confirmed==="string"&&Number.isFinite(Date.parse(confirmed))?[{stage:"pitch" as const,at:new Date(confirmed)}]:[]),...transitions.flatMap(e=>e.stage?[{stage:e.stage,at:e.occurredAt}]:[])];
+  const rows=planFinalHistory(connection,history.items,evidence.startedAt!,evidence.closedAt,boundaries);
+  const priorMessages=await tx.select({id:sessionMessages.providerEventId}).from(sessionMessages).where(eq(sessionMessages.sessionId,id));
+  const priorEvents=await tx.select({id:sessionEvents.providerEventId}).from(sessionEvents).where(and(eq(sessionEvents.sessionId,id),eq(sessionEvents.eventType,"provider_history_unattributed")));
+  if(priorMessages.some(x=>!x.id?.startsWith("history:"))||priorMessages.length||priorEvents.length)throw Error("Existing final history requires manual comparison");
+  let next=s.nextTimelineSequence;
+  for(const row of rows){
+   if(row.stage)await tx.insert(sessionMessages).values({sessionId:id,sequence:next++,speaker:row.speaker,stage:row.stage,content:row.text,startedAt:row.at,providerEventId:row.id,providerOrderKey:row.providerItemId??String(row.index),interrupted:row.interrupted,lateArrival:true});
+   else await tx.insert(sessionEvents).values({sessionId:id,sequence:next++,eventType:"provider_history_unattributed",stage:null,providerEventId:row.id,idempotencyKey:row.id,payload:{speaker:row.speaker,text:row.text,historyIndex:row.index,providerItemId:row.providerItemId??null,interrupted:row.interrupted},occurredAt:row.at});
+  }
+  const historyStatus=history.unsupported?"partial_history":rows.length===0?"empty_history":rows.some(r=>r.stage===null)?"partial_stage_attribution":"reconciled";
+  await tx.update(sessions).set({nextTimelineSequence:next,contextState:{...s.contextState as object,historyStatus},rowVersion:s.rowVersion+1,updatedAt:new Date()}).where(eq(sessions.id,id));
+  return {status:historyStatus,imported:rows.length,alreadyImported:false};
+ }));
+}

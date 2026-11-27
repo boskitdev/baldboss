@@ -3,7 +3,7 @@ import type { NapsterCompanionApiInstance } from "@touchcastllc/napster-companio
 import { connectionSchema } from "./contracts";
 import { createScopedEventSink,withTemporaryMicMute,type VoiceEvent } from "./events";
 export type BrowserSessionStatus="entry"|"loading"|"permissionPending"|"permissionDismissed"|"permissionBlocked"|"readyAudio"|"readyVideo"|"failed"|"disconnected";
-type Options={generationId:string;mountContainer:HTMLElement;getToken:()=>Promise<{token:string;connection:{id:string}}>;onConnectionId:(id:string)=>void;onEvent:(event:VoiceEvent)=>void;onStatus:(status:BrowserSessionStatus)=>void};
+type Options={generationId:string;mountContainer:HTMLElement;getToken:()=>Promise<{token:string;connection:{id:string}}>;onConnectionId:(id:string)=>void;onInitialized?:()=>void;onEvent:(event:VoiceEvent)=>void;onStatus:(status:BrowserSessionStatus)=>void};
 // No admission route exists in Foundation/P0. The caller must supply a server-authorized, single-use token getter.
 export function createNapsterBrowserAdapter(options:Options){
  let instance:NapsterCompanionApiInstance|null=null,active=true,started=false,ready=false,tokenUsed=false;
@@ -21,14 +21,15 @@ export function createNapsterBrowserAdapter(options:Options){
     const grant=connectionSchema.parse(await options.getToken());if(!active)throw Error("Connection canceled");options.onConnectionId(grant.connection.id);return grant.token;
    },{
     layout:{type:"inline",mountContainer:options.mountContainer},
-    style:{view:"rectangle"},
+    style:{view:"rectangle",accentColor:"#facc15"},
+    features:{controls:{enabled:false},faceTracking:{enabled:false},screenShare:{enabled:false},pictureInPicture:{enabled:false}},
     onSessionStatusChange:status,
-    onAvatarReady:yes=>{if(!yes)ready=false;},
+    onAvatarReady:()=>{/* Visual readiness is separate from session media status. */},
     onData:raw=>sink.accept(options.generationId,raw),
     onError:()=>status("failed"),
     onDestroy:()=>{ready=false;status("disconnected");},
    });
-   if(!active){result.destroy();return;}instance=result;
+   if(!active){result.destroy();return;}instance=result;options.onInitialized?.();
   }catch{if(active)status("failed");throw Error("Napster connection failed");}
  },
  mediaState(){return instance&&active&&ready?{muted:instance.isMicMuted,userTalking:instance.isUserTalking,bossTalking:instance.isAvatarSpeaking}:null;},
