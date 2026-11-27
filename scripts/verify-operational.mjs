@@ -37,6 +37,11 @@ const [probeRow]=await db`SELECT count(*)::int AS count FROM sessions WHERE id=$
 if(probeRow.count!==0)throw Error("Probe session must not exist");
 const callBody=JSON.stringify({item_id:"ops-probe",call_id:"ops-probe",name:"get_session_state",arguments:{},metadata:{tags:{baldbossSession:probeId}}});
 const bypass=process.env.BALDBOSS_CALLBACK_AUTOMATION_SECRET,toolSecret=process.env.BALDBOSS_TOOL_CALLBACK_SECRET;
+const sanitizedError=async(r)=>{
+ let s=(await r.text()).slice(0,5000);
+ for(const value of [process.env.NAPSTER_API,process.env.QSTASH_TOKEN,process.env.QSTASH_CURRENT_SIGNING_KEY,process.env.QSTASH_NEXT_SIGNING_KEY,process.env.BALDBOSS_CALLBACK_AUTOMATION_SECRET,process.env.BALDBOSS_TOOL_CALLBACK_SECRET,process.env.CLERK_SECRET_KEY,process.env.DATABASE_URL])if(value)s=s.split(value).join("[REDACTED]");
+ try{const j=JSON.parse(s);const pick=x=>typeof x==="string"?x.slice(0,400):undefined;if(Array.isArray(j))return j.map(x=>({code:pick(x.code),description:pick(x.description),type:pick(x.type)}));return {error:pick(j.error),message:pick(j.message),title:pick(j.title),detail:pick(j.detail),code:pick(j.code),description:pick(j.description),errors:j.errors&&typeof j.errors==="object"?Object.fromEntries(Object.entries(j.errors).map(([k,v])=>[k,Array.isArray(v)?v.map(pick):pick(v)])):undefined};}catch{return {message:s.slice(0,400)};}
+};
 const post=async(url,body,headers)=>fetch(url,{method:"POST",body,headers:{"Content-Type":"application/json",...headers},redirect:"manual",signal:AbortSignal.timeout(12000)});
 let productionToolAuth=false;
 for(const [label,origin] of [["preview",previewOrigin],["production",productionOrigin]]){
@@ -67,7 +72,7 @@ try{
   const job={sessionId:probeId,generation:"02f1e15f-5c38-4edc-9ef6-35bbf1be0585",deadline:tickAt+120,tickAt};
   const r=await post(q.origin+"/v2/publish/"+dest,JSON.stringify(job),{...qa,"Upstash-Not-Before":String(tickAt),"Upstash-Retries":"0","Upstash-Deduplication-Id":"baldboss-ops-probe-20261127","Upstash-Label":"baldboss-ops-probe-20261127","Upstash-Redact-Fields":"headers","Upstash-Forward-x-vercel-protection-bypass":bypass});
   out("deadline_publish",{status:r.status,scheduledAt:tickAt});
-  if(!r.ok)throw Error("QStash publish HTTP "+r.status);
+  if(!r.ok){out("deadline_publish_rejection",{status:r.status,details:await sanitizedError(r)});throw Error("QStash publish HTTP "+r.status);}
   messageId=(await r.json()).messageId;
  }
  for(let i=0;i<5;i++){
@@ -79,7 +84,7 @@ try{
 }catch(e){out("deadline_probe_error",{error:e?.message?.startsWith("QStash")?e.message:e?.name??"Error"});}
 const api=async(method,path,body)=>{
  const r=await fetch(napster+path,{method,headers:{"X-Api-Key":process.env.NAPSTER_API,Accept:"application/json",...(body?{"Content-Type":"application/json"}:{})},body:body?JSON.stringify(body):undefined,redirect:"error",signal:AbortSignal.timeout(15000)});
- if(!r.ok)throw Error(method+" "+path+" HTTP "+r.status);
+ if(!r.ok){out("provider_rejection",{method,path,status:r.status,details:await sanitizedError(r)});throw Error(method+" "+path+" HTTP "+r.status);}
  return r.status===204?null:await r.json();
 };
 const list=j=>{const a=items(j);if(!a)throw Error("Unexpected provider list");return a;};
