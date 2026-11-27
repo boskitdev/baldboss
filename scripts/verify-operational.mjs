@@ -63,10 +63,10 @@ try{
  const bad=await post(dest,"{}",{"x-vercel-protection-bypass":bypass,"Upstash-Signature":"invalid"});
  out("deadline_invalid_signature",{status:bad.status});
  if(bad.status!==401)throw Error("Deadline authentication unavailable");
- const logPath=q.origin+"/v2/logs?label=baldboss-ops-probe-20261127";
+ const logPath=q.origin+"/v2/logs?messageId=msg_7YoJxFpwkEy5zBp3evZ18cjpd8MxXmgeMNKutiu3EKdgMBpw8A3oz";
  const logs=async()=>{const r=await fetch(logPath,{headers:qa,signal:AbortSignal.timeout(10000),redirect:"error"});if(!r.ok)throw Error("QStash logs HTTP "+r.status);return (await r.json()).logs??[];};
  const prior=await logs();
- let messageId=prior.find(e=>e.messageId)?.messageId;
+ let messageId="msg_7YoJxFpwkEy5zBp3evZ18cjpd8MxXmgeMNKutiu3EKdgMBpw8A3oz";out("deadline_log_initial",{count:prior.length,events:prior.map(e=>({time:e.time,state:e.state,responseStatus:e.responseStatus}))});
  if(!messageId){
   const tickAt=Math.floor(Date.now()/1000)+5;
   const job={sessionId:probeId,generation:"02f1e15f-5c38-4edc-9ef6-35bbf1be0585",deadline:tickAt+120,tickAt};
