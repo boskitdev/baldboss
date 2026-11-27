@@ -70,7 +70,7 @@ try{
  if(!messageId){
   const tickAt=Math.floor(Date.now()/1000)+5;
   const job={sessionId:probeId,generation:"02f1e15f-5c38-4edc-9ef6-35bbf1be0585",deadline:tickAt+120,tickAt};
-  const r=await post(q.origin+"/v2/publish/"+dest,JSON.stringify(job),{...qa,"Upstash-Not-Before":String(tickAt),"Upstash-Retries":"0","Upstash-Deduplication-Id":"baldboss-ops-probe-20261127","Upstash-Label":"baldboss-ops-probe-20261127","Upstash-Redact-Fields":"headers","Upstash-Forward-x-vercel-protection-bypass":bypass});
+  const r=await post(q.origin+"/v2/publish/"+dest,JSON.stringify(job),{...qa,"Upstash-Not-Before":String(tickAt),"Upstash-Retries":"0","Upstash-Deduplication-Id":"baldboss-ops-probe-20261127","Upstash-Label":"baldboss-ops-probe-20261127","Upstash-Redact-Fields":"header[x-vercel-protection-bypass]","Upstash-Forward-x-vercel-protection-bypass":bypass});
   out("deadline_publish",{status:r.status,scheduledAt:tickAt});
   if(!r.ok){out("deadline_publish_rejection",{status:r.status,details:await sanitizedError(r)});throw Error("QStash publish HTTP "+r.status);}
   messageId=(await r.json()).messageId;
@@ -133,7 +133,7 @@ try{
   const existing=list(await api("GET","/public/functions?pageSize=100"));
   const ids=[];
   for(const [name,schema] of Object.entries(registry)){
-   const parameters=z.toJSONSchema(schema);delete parameters.$schema;
+   const parameters=z.toJSONSchema(schema);delete parameters.$schema;if(!parameters.required?.length){parameters.properties={request:{type:"string",enum:["read"],description:"Use read to request the current session information."}};parameters.required=["request"];}
    const url=productionOrigin+"/api/internal/provider-tool";
    const input={data:{name,description:descriptions[name],parameters},flow:"explicit",url,headers:{"x-baldboss-tool-secret":toolSecret,"x-vercel-protection-bypass":bypass},receiveMessages:false,prompt:descriptions[name],tags:{application:"baldboss"}};
    const matches=existing.filter(f=>f.data?.name===name);if(matches.length>1)throw Error("Duplicate tool "+name);
