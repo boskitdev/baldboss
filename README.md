@@ -2,9 +2,15 @@
 
 Get roasted before you get funded.
 
+BaldBoss is a configuration-driven AI pitch-evaluation application. The intended meeting runs through Pitch, Roast & Improve, and Verdict with a selected Napster Omniagent. The backend pins a published rubric, computes scores deterministically, and stores private meeting results.
+
+## Current release candidate
+
+The deployed application supports authenticated user history, administrator configuration, evaluation persistence, report export, and explicit report sharing. The evaluation workflow is tested with isolated Neon fixtures. **Real Napster voice, native research, explicit tool invocation, external scheduler delivery and final billing have not yet passed end-to-end acceptance. Public live admission is disabled.** Do not present fixture data as a genuine live evaluation.
+
 ## Development
 
-Use Node.js 22+. Configure server-only environment variables according to `.env.example`. Never commit secrets or internal development documents.
+Use Node.js 22+, configure server-only names from `.env.example`, and never commit credentials.
 
 ```sh
 npm ci
@@ -15,9 +21,7 @@ npm test
 npm run build
 ```
 
-## Database
-
-Select an isolated database branch first. Set DATABASE_URL and, for migration/seed, DATABASE_URL_UNPOOLED where available. Confirm the target before running explicit commands.
+Use an isolated Neon branch for integration tests, with `BALDBOSS_PREVIEW_ISOLATED=1` and `BALDBOSS_RUN_DB_TESTS=1` in an explicit Vercel preview test build. Database migrations and seed are explicit operations, never part of ordinary deploys. Confirm the database target before running:
 
 ```sh
 npm run db:generate
@@ -25,11 +29,12 @@ npm run db:check
 npm run db:migrate
 npm run db:verify
 npm run db:seed
-npm run db:seed
 ```
 
-Commit generated SQL and metadata. Do not run migration or seed during application startup or normal Vercel builds. Seed creates the disabled global configuration and a replaceable Product Idea rubric with ten equal-weight criteria. Existing configuration is preserved; no fake Boss or meeting is seeded. Administrator access is determined by the server-only ADMIN_USER_IDS allowlist. Public live meetings remain disabled.
+Seed preserves existing configuration. Do not create fake Bosses or meetings in production. Administrators are provisioned from server-only `ADMIN_USER_IDS`.
 
-Preview database access fails closed unless a branch-specific isolated database has been configured with BALDBOSS_PREVIEW_ISOLATED=1. The explicit `npm run foundation:verify:preview` command replays migrations, verifies the database, seeds twice and runs integration tests in an isolated Vercel preview. Never configure this as a normal build command. Integration provisioning fixtures are retained only in the isolated test branch; constraint fixtures are rolled back.
+## Controlled integration
 
-See ARCHITECTURE.md for the application boundaries.
+Napster credentials, callback secrets, QStash signing keys, and the independently verified worst-case reservation policy are server-only. Configure the selected Boss using its actual Omniagent identity and published rubric. Configure authenticated callbacks and independently verify delayed delivery before any billable connection. The hard spending boundary must be independently established; setting environment variables does not override the release gate. Do not purchase credits or activate public admission in CI.
+
+See [Architecture](ARCHITECTURE.md), [AI disclosure](AI_DISCLOSURE.md), and the application privacy and terms disclosures. A license and final release eligibility are pending owner review; no open-source license grant is implied by this README.
