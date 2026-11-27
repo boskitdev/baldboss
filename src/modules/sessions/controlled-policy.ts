@@ -10,7 +10,7 @@ export function authorizedTestIdentity(clerkId:string,allowlist:string|undefined
 export function controlledPolicy(raw:string|undefined){const p=reservationPolicy.parse(JSON.parse(raw??"null"));if(p.maxConcurrent!==1)throw Error("Controlled test concurrency must be one");return p;}
 export const supervisedMode=z.enum(["smoke","evaluation"]);
 export type SupervisedMode=z.infer<typeof supervisedMode>;
-export const supervisedSchema=z.object({mode:supervisedMode,clerkId:z.string().min(1).max(200),bossId:z.uuid(),riskRevision:z.literal(SUPERVISED_RISK_REVISION),smokeAccepted:z.boolean()}).strict().refine(v=>v.mode==="smoke"||v.smokeAccepted);
+export const supervisedSchema=z.object({mode:supervisedMode,clerkId:z.string().min(1).max(200),bossId:z.uuid(),riskRevision:z.literal(SUPERVISED_RISK_REVISION),smokeAccepted:z.boolean(),fullEvaluationAuthorized:z.boolean().optional()}).strict().refine(v=>v.mode==="smoke"||v.smokeAccepted||v.fullEvaluationAuthorized===true);
 export function readSupervised(usage:unknown){const v=supervisedSchema.safeParse((usage as {supervisedTest?:unknown})?.supervisedTest);return v.success?v.data:null;}
 export function supervisedAccess(usage:unknown,clerkId:string,bossId:string,allowlist:string|undefined){
  const p=readSupervised(usage);return !!p&&(usage as {controlledTestEnabled?:boolean}).controlledTestEnabled===true&&p.clerkId===clerkId&&p.bossId===bossId&&authorizedTestIdentity(clerkId,allowlist);

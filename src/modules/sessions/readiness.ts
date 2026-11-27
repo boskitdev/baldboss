@@ -13,3 +13,6 @@ export function createReadinessConfirmation(options:{deadline:()=>number;confirm
   stop(){stopped=true;options.onState("stopped");}
  };
 }
+
+// Browser SDK evidence, not provider-side proof that microphone samples reach STT.
+export function mediaReadinessSatisfied(v:{initialized:boolean;videoReady:boolean;avatarReady:boolean;boundId:string;media:{muted:boolean;audioMuted:boolean}|null}){return v.initialized&&v.videoReady&&v.avatarReady&&!!v.boundId&&v.media?.muted===false&&v.media.audioMuted===false;}

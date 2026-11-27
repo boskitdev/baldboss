@@ -64,14 +64,14 @@ export function schedulerAllowance(raw:string|undefined,admitted:number,extensio
 // Reuse the same predicate for publish and cancellation so active protection survives stage changes.
 export function currentSchedulerTick(s:Parameters<typeof stageBoundaryJob>[0],job:DeadlineJob):boolean{
  if(job.tickAt===undefined||job.sessionId!==s.id||s.budgetPool!=="reserve"||(s.configSnapshot as {providerMode?:string}).providerMode!=="napster")return false;
- const ctx=s.contextState as {live?:{generation:string;deadline:number;phase?:string;scheduleId?:string};readyClaim?:string};
+ const ctx=s.contextState as {live?:{generation:string;deadline:number;phase?:string;scheduleId?:string};readyClaim?:string;readyStageDeadlineAt?:string};
  if(!ctx.live||ctx.live.generation!==job.generation||ctx.live.deadline!==job.deadline)return false;
  const clock=clockPolicy(s.configSnapshot),timing=meetingTiming(s.contextState);
  if(clock&&timing){
   if(s.status==="pending"){
    if(job.tickAt===Math.ceil(Date.parse(timing.setupDeadlineAt)/1000))return true;
    if(ctx.live.phase!=="bound"||!ctx.live.scheduleId||typeof ctx.readyClaim!=="string"||!Number.isFinite(Date.parse(ctx.readyClaim)))return false;
-   try{const proposed=activateClock(timing,clock,new Date(ctx.readyClaim),s.expiresAt);return job.tickAt===Math.ceil(Date.parse(proposed.activeDeadlineAt!)/1000);}catch{return false;}
+   try{const proposed=activateClock(timing,clock,new Date(ctx.readyClaim),s.expiresAt);if(job.tickAt===Math.ceil(Date.parse(proposed.activeDeadlineAt!)/1000))return true;const stageAt=Date.parse(ctx.readyStageDeadlineAt??"");if(!Number.isFinite(stageAt)||stageAt<=Date.parse(ctx.readyClaim)||stageAt>Date.parse(proposed.activeDeadlineAt!))return false;return stageBoundaryJob({...s,status:"active",stageDeadlineAt:new Date(stageAt),contextState:{...ctx,meetingTiming:proposed}})?.tickAt===job.tickAt;}catch{return false;}
   }
   if(s.status==="active"&&timing.activeDeadlineAt&&job.tickAt===Math.ceil(Date.parse(timing.activeDeadlineAt)/1000))return true;
  }

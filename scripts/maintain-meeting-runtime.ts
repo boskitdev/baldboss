@@ -1,4 +1,4 @@
-import {and,eq,inArray} from "drizzle-orm";
+import {and,eq,inArray,desc} from "drizzle-orm";
 import {getDatabase} from "../src/integrations/database/client.server";
 import {appConfig,bosses,sessions,users} from "../src/integrations/database/schema";
 import {getNapsterReadClient} from "../src/integrations/napster/client.server";
@@ -60,6 +60,12 @@ async function run(){
   if(after.consumedSeconds!==s.consumedSeconds||after.chargedCostMicrousd!==s.chargedCostMicrousd||after.reconciledAt?.getTime()!==s.reconciledAt.getTime())throw Error("Historical billing changed");
   console.log("BALDBOSS_HISTORY_RECOVERY "+JSON.stringify({first,second,billingUnchanged:true}));
  }catch(err){console.warn("BALDBOSS_HISTORY_RECOVERY_UNRESOLVED "+(err instanceof Error?err.name:"unknown"));}
+ // Read back the two newest real settled staging sessions, including empty history, without recharging.
+ const latest=await db.select().from(sessions).where(and(eq(sessions.budgetPool,"reserve"),eq(sessions.status,"completed"))).orderBy(desc(sessions.endedAt)).limit(2);
+ for(const row of latest){
+  if(!row.providerConnectionId||!row.providerClosedAt||!row.reconciledAt)continue;
+  try{const h=await api.getSessionHistory(row.providerConnectionId);const result=await recoverClosedHistory(row.userId,row.id);const after=await recoverClosedHistory(row.userId,row.id);console.log("BALDBOSS_LATEST_HISTORY "+JSON.stringify({sessionId:row.id,messages:h.items.length,user:h.items.filter(i=>i.role==="user").length,invalid:h.invalidMessages,unsupported:h.unsupported,tools:h.toolEvents,result,repeat:after}));}catch(err){console.warn("BALDBOSS_LATEST_HISTORY_UNRESOLVED "+JSON.stringify({sessionId:row.id,error:err instanceof Error?err.name:"unknown"}));}
+ }
  try{await reconcileSchedulerOperations();console.log("BALDBOSS_SCHEDULER_RECONCILED");}catch{console.warn("BALDBOSS_SCHEDULER_RECONCILIATION_DEFERRED");}
 }
 run().catch(e=>{console.error("BALDBOSS_RUNTIME_MAINTENANCE_FAILED",e instanceof Error?e.name:"unknown");process.exitCode=1;});

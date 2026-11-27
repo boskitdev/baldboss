@@ -98,25 +98,26 @@ export async function confirmControlledReady(owner:string,id:string,connectionId
    const proposed=activateClock(timing,clock,new Date(),s.expiresAt);
    const deadline=Date.parse(proposed.activeDeadlineAt!);
    const stop={sessionId:id,generation:live.data.generation,deadline:live.data.deadline,tickAt:Math.ceil(deadline/1000)};
-   await tx.update(sessions).set({contextState:{...s.contextState as object,readyClaim:proposed.activeStartAt},rowVersion:s.rowVersion+1}).where(eq(sessions.id,id));
-   return {stop,claim:proposed.activeStartAt!,deadline};
+   const policy=meetingPolicySchema.parse((s.configSnapshot as {meetingPolicy:unknown}).meetingPolicy),reserve=reservationPolicy.parse((s.configSnapshot as {reservationPolicy:unknown}).reservationPolicy).finalizationReserveSeconds*1000;
+   const stageDeadlineAt=isSmoke(s.configSnapshot)?new Date(deadline):new Date(Math.min(deadline-reserve,Date.parse(proposed.activeStartAt!)+policy.pitchSeconds*1000));
+   const ctx={...s.contextState as object,readyClaim:proposed.activeStartAt,readyStageDeadlineAt:stageDeadlineAt.toISOString()};
+   const stage=stageBoundaryJob({...s,status:"active",stageDeadlineAt,contextState:{...ctx,meetingTiming:proposed}});
+   await tx.update(sessions).set({contextState:ctx,rowVersion:s.rowVersion+1}).where(eq(sessions.id,id));
+   return {stop,claim:proposed.activeStartAt!,deadline,stage,stageDeadlineAt};
   }));
   if(!prepared)return;
   try{
    const scheduleStart=Date.now();await publishAccounted(prepared.stop);
-   const stage=await withDatabase(db=>db.transaction(async tx=>{const {s,u,g}=await locked(tx,id,owner),t=meetingTiming(s.contextState),now=new Date();
-    if(!t||s.status!=="pending"||(s.contextState as {readyClaim?:unknown}).readyClaim!==prepared.claim||s.providerConnectionId!==p.id||!controlledReady(g.usagePolicy,u.clerkUserId,s.bossId)||!supervisedSnapshotAllowed(s.configSnapshot,g.usagePolicy,u.clerkUserId,s.bossId,process.env.BALDBOSS_TEST_CLERK_IDS)||u.status!=="active"||now>=new Date(t.setupDeadlineAt)||prepared.deadline-now.getTime()<1000)throw Error("Readiness expired");
+   if(prepared.stage&&prepared.stage.tickAt!==prepared.stop.tickAt)await publishAccounted(prepared.stage);
+   await withDatabase(db=>db.transaction(async tx=>{const {s,u,g}=await locked(tx,id,owner),t=meetingTiming(s.contextState),now=new Date();
+    if(!t||s.status!=="pending"||(s.contextState as {readyClaim?:unknown}).readyClaim!==prepared.claim||s.providerConnectionId!==p.id||!controlledReady(g.usagePolicy,u.clerkUserId,s.bossId)||!supervisedSnapshotAllowed(s.configSnapshot,g.usagePolicy,u.clerkUserId,s.bossId,process.env.BALDBOSS_TEST_CLERK_IDS)||u.status!=="active"||now>=new Date(t.setupDeadlineAt)||prepared.deadline-now.getTime()<1000||prepared.stageDeadlineAt.getTime()-now.getTime()<1000)throw Error("Readiness expired");
     // Scheduling overhead is setup time. The prepublished stop is conservative by its measured acknowledgement latency.
     const active={...t,activeStartAt:now.toISOString(),activeDeadlineAt:new Date(prepared.deadline).toISOString()};
-    const policy=meetingPolicySchema.parse((s.configSnapshot as {meetingPolicy:unknown}).meetingPolicy),reserve=reservationPolicy.parse((s.configSnapshot as {reservationPolicy:unknown}).reservationPolicy).finalizationReserveSeconds*1000;
-    const stageDeadlineAt=isSmoke(s.configSnapshot)?new Date(prepared.deadline):new Date(Math.min(prepared.deadline-reserve,now.getTime()+policy.pitchSeconds*1000));
+    const stageDeadlineAt=prepared.stageDeadlineAt;
     const contextState={...s.contextState as object,meetingTiming:active,readyConfirmedAt:now.toISOString(),activeProtection:true};
-    const next={...s,status:"active",stageDeadlineAt,contextState};
     await tx.update(sessions).set({status:"active",startedAt:typeof p.startedAt==="number"&&p.startedAt>0?new Date(p.startedAt*1000):null,stageDeadlineAt,contextState,rowVersion:s.rowVersion+1}).where(eq(sessions.id,id));
     console.info("BALDBOSS_STARTUP_TIMING",JSON.stringify({sessionId:id,step:"ready",setupMs:now.getTime()-s.createdAt.getTime(),activeScheduleMs:now.getTime()-scheduleStart,activeAllowanceMs:prepared.deadline-now.getTime()}));
-    return stageBoundaryJob(next);
-   }));
-   if(stage&&stage.tickAt!==prepared.stop.tickAt)await publishAccounted(stage);
+       }));
   }catch(error){console.warn("BALDBOSS_READINESS_PROTECTION_FAILED",JSON.stringify({sessionId:id,...schedulerPublishDiagnostic(error),stateError:error instanceof Error&&["Stale stage boundary","Readiness expired","Scheduler reservation exhausted","Recovery capacity protected","Previous scheduler publish unresolved or terminal","Scheduler generation mismatch","Live execution not activated"].includes(error.message)?error.message:undefined}));await endControlledSession(id,"readiness_protection_failed",owner);throw Error("Independent active deadline unavailable");}
   return;
  }
