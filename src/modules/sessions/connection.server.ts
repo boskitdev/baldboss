@@ -8,7 +8,7 @@ import {getNapsterReadClient} from "@/integrations/napster/client.server";
 import {verifyClearProviderInventory} from "@/integrations/napster/inventory";
 import {planFinalHistory} from "./final-history";
 import {NapsterError} from "@/integrations/napster/rest-core";
-import {isSettled,sessionSchema} from "@/integrations/napster/contracts";
+import {verifiedSettlement,sessionSchema} from "@/integrations/napster/contracts";
 import {deadlineJob,stageBoundaryJob,schedulerPublishDiagnostic,type DeadlineJob} from "@/integrations/scheduler/qstash";
 import {publishAccounted} from "@/integrations/scheduler/accounting.server";
 import {schedulerLedger,closeScheduler} from "@/integrations/scheduler/accounting";
@@ -28,7 +28,7 @@ async function locked(tx:Tx,id:string,owner?:string){const [g]=await tx.select()
 async function settle(id:string,connectionId:string|null,actualSeconds:number,cost:bigint,closedAt:Date|null,observed?:z.infer<typeof sessionSchema>){
  return withDatabase(db=>db.transaction(async tx=>{const {g,u,s}=await locked(tx,id);if(s.reconciledAt)return;if(s.status!=="ending"||s.providerConnectionId!==connectionId)throw Error("Settlement binding changed");
  if(connectionId&&!closedAt||!connectionId&&(actualSeconds||cost!==0n)||!Number.isSafeInteger(actualSeconds)||actualSeconds<0||cost<0n||u.reservedSeconds<s.reservedSeconds||g.reserveReservedMicrousd<s.reservedCostMicrousd)throw Error("Settlement unresolved");
- let next=s.nextTimelineSequence,historyStatus="not_available";
+ let next=s.nextTimelineSequence,historyStatus=observed?.historyIssue??"not_available";
  if(observed?.conversation&&observed.startedAt&&observed.closedAt){
   const transitions=await tx.select().from(sessionEvents).where(and(eq(sessionEvents.sessionId,id),eq(sessionEvents.eventType,"stage_entered")));
   const boundaries=[{stage:"pitch" as const,at:new Date(observed.startedAt*1000)},...transitions.flatMap(e=>e.stage?[{stage:e.stage,at:e.occurredAt}]:[])];
@@ -39,7 +39,7 @@ async function settle(id:string,connectionId:string|null,actualSeconds:number,co
    if(prior.some(x=>!x.id?.startsWith("history:")))historyStatus="existing_final_turns_unmatched";
    else {for(const row of rows){if(row.stage)await tx.insert(sessionMessages).values({sessionId:id,sequence:next++,speaker:row.speaker,stage:row.stage,content:row.text,startedAt:row.at,providerEventId:row.id,providerOrderKey:String(row.index),lateArrival:true}).onConflictDoNothing();
     else await tx.insert(sessionEvents).values({sessionId:id,sequence:next++,eventType:"provider_history_unattributed",stage:null,providerEventId:row.id,idempotencyKey:row.id,payload:{speaker:row.speaker,text:row.text,historyIndex:row.index},occurredAt:row.at}).onConflictDoNothing();}
-    historyStatus=rows.some(r=>r.stage===null)?"partial_stage_attribution":"reconciled";
+    historyStatus=rows.length===0?"empty_history":rows.some(r=>r.stage===null)?"partial_stage_attribution":"reconciled";
    }
   }
  }
@@ -48,7 +48,7 @@ async function settle(id:string,connectionId:string|null,actualSeconds:number,co
  await tx.update(users).set({reservedSeconds:u.reservedSeconds-s.reservedSeconds,chargedSeconds:u.chargedSeconds+actualSeconds,updatedAt:new Date()}).where(eq(users.id,u.id));
  const ledger=closeScheduler(schedulerLedger(g.usagePolicy),id);
  await tx.update(appConfig).set({usagePolicy:{...g.usagePolicy as object,schedulerAccounting:ledger},reserveReservedMicrousd:g.reserveReservedMicrousd-s.reservedCostMicrousd,reserveChargedMicrousd:g.reserveChargedMicrousd+cost,updatedAt:new Date()}).where(eq(appConfig.id,"global"));
- await tx.update(sessions).set({status:connectionId?"completed":"cancelled",processingState:"finalizing",nextTimelineSequence:next,contextState:{...s.contextState as object,historyStatus},reservedSeconds:0,reservedCostMicrousd:0n,consumedSeconds:actualSeconds,chargedCostMicrousd:cost,providerClosedAt:closedAt,reconciledAt:new Date(),endedAt:closedAt??new Date(),rowVersion:s.rowVersion+1}).where(eq(sessions.id,id));
+ await tx.update(sessions).set({status:connectionId?"completed":"cancelled",processingState:"finalizing",nextTimelineSequence:next,contextState:{...s.contextState as object,historyStatus},reservedSeconds:0,reservedCostMicrousd:0n,consumedSeconds:actualSeconds,chargedCostMicrousd:cost,providerClosedAt:closedAt,startedAt:observed?.startedAt&&observed.startedAt>0?new Date(observed.startedAt*1000):s.startedAt,reconciledAt:new Date(),endedAt:closedAt??new Date(),rowVersion:s.rowVersion+1}).where(eq(sessions.id,id));
  }));
 }
 export async function issueControlledConnection(owner:string,id:string){
@@ -102,15 +102,15 @@ export async function endControlledSession(id:string,reason:string,owner?:string
  if(!connection){connection=await findOrphan(id);const recovered=connection;await withDatabase(db=>db.transaction(async tx=>{const {s}=await locked(tx,id);if(s.providerConnectionId&&s.providerConnectionId!==recovered||s.reconciledAt)throw Error("Orphan binding conflict");await tx.update(sessions).set({providerConnectionId:recovered,providerSessionId:recovered}).where(eq(sessions.id,id));}));}
  const observed=await getNapsterReadClient().terminateAndInspect(connection);
  console.info("BALDBOSS_PROVIDER_CLOSURE_OBSERVED",JSON.stringify({sessionId:id,status:observed.status,tagMatches:observed.tags?.baldbossSession===id,tagPresent:observed.tags?.baldbossSession!==undefined,hasCost:typeof observed.cost==="number",hasStartedAt:!!observed.startedAt,hasClosedAt:!!observed.closedAt}));
- if(!isSettled(observed)||observed.tags?.baldbossSession!==id||!observed.closedAt||typeof observed.cost!=="number"||((typeof observed.startedAt!=="number"||observed.startedAt<=0)?observed.cost!==0:observed.closedAt<observed.startedAt))throw Error("Provider closure or duration unresolved");
+ const evidence=verifiedSettlement(observed,connection,id);if(!evidence)throw Error("Provider closure or duration unresolved");
  if((claim.s.configSnapshot as {supervisedMode?:unknown}).supervisedMode)await assertProviderInventoryClear(connection);
  const p=reservationPolicy.parse((claim.s.configSnapshot as {reservationPolicy:unknown}).reservationPolicy);
- const seconds=typeof observed.startedAt==="number"&&observed.startedAt>0?Math.ceil((observed.closedAt-observed.startedAt)/p.billingGranularitySeconds)*p.billingGranularitySeconds:0,cost=BigInt(Math.ceil(observed.cost*1000000));
+ const seconds=evidence.startedAt!==null?Math.ceil((evidence.closedAt-evidence.startedAt)/p.billingGranularitySeconds)*p.billingGranularitySeconds:0,cost=BigInt(Math.ceil(evidence.cost*1000000));
  // Preserve a partial report without blocking settlement if the evaluation was interrupted.
  try{await finalizeReport(claim.s.userId,id);}catch{/* report remains unavailable */}
- await settle(id,connection,seconds,cost,new Date(observed.closedAt*1000),observed);return {resolved:true};
+ await settle(id,connection,seconds,cost,new Date(evidence.closedAt*1000),observed);return {resolved:true};
  }catch(error){
- console.warn("BALDBOSS_CLOSURE_UNRESOLVED",JSON.stringify({sessionId:id,kind:error instanceof NapsterError?error.kind:"binding_or_settlement",httpStatus:error instanceof NapsterError?error.status:undefined}));
+ console.warn("BALDBOSS_CLOSURE_UNRESOLVED",JSON.stringify({sessionId:id,kind:error instanceof NapsterError?error.kind:"binding_or_settlement",httpStatus:error instanceof NapsterError?error.status:undefined,validationFields:error instanceof NapsterError?error.validationFields:undefined}));
  await withDatabase(db=>db.transaction(async tx=>{const {s}=await locked(tx,id),p=state(s);if(p.success&&!s.reconciledAt)await tx.update(sessions).set(livePatch(s,{...p.data,leaseUntil:0})).where(eq(sessions.id,id));}));
  throw Error("Provider closure unresolved; reservation retained");
  }

@@ -1,4 +1,4 @@
-import {sessionSchema} from "../../src/integrations/napster/contracts";
+import {sessionSchema,verifiedSettlement,sessionValidationFields} from "../../src/integrations/napster/contracts";
 import { describe,expect,it,vi } from "vitest";
 import { randomUUID } from "node:crypto";
 import { createNapsterReadClient } from "../../src/integrations/napster/rest-core";
@@ -75,3 +75,23 @@ it("accepts a pending placeholder timestamp but never settles it",async()=>{cons
 it("accepts documented ISO or integer provider session timestamps",()=>{const x=sessionSchema.parse({id:"session_1",status:"closed",cost:0.03,startedAt:"2026-11-27T08:21:40Z",closedAt:"2026-11-27T08:22:00Z"});expect(x.startedAt).toBe(1795767700);expect(x.closedAt).toBe(1795767720);});
 
 it("waits for finalized cost without issuing another DELETE",async()=>{const t=vi.fn().mockResolvedValueOnce(Response.json({id:"abc",status:"started"})).mockResolvedValueOnce(new Response(null,{status:204})).mockResolvedValueOnce(Response.json({id:"abc",status:"closed",cost:null,closedAt:123})).mockResolvedValueOnce(Response.json({id:"abc",status:"closed",cost:0.03,closedAt:123}));expect((await createNapsterReadClient("key",t).terminateAndInspect("abc")).cost).toBe(0.03);expect(t.mock.calls.map(c=>c[1].method)).toEqual(["GET","DELETE","GET","GET"]);});
+
+it("settles a bound closed session even when optional transcript is null or uses unsupported item roles",async()=>{
+ const core={id:"abc",status:"closed",cost:0.0583,startedAt:1795767699,closedAt:1795767745,tags:{baldbossSession:"bound"}};
+ for(const conversation of [null,{items:[{role:"system",text:"ignored",timestamp:1795767700}]},{items:null}]){
+  const t=vi.fn(async()=>Response.json({...core,conversation,closeReason:{unknown:true}}));
+  const s=await createNapsterReadClient("key",t).terminateAndInspect("abc");
+  expect(verifiedSettlement(s,"abc","bound")).toEqual({startedAt:1795767699,closedAt:1795767745,cost:0.0583});
+  expect(s.conversation).toBeUndefined();expect(t).toHaveBeenCalledTimes(1);
+  if(conversation!==null)expect(s.historyIssue).toBe("invalid_history");
+ }
+});
+it("does not relax core provider identity, cost, time or tag checks",()=>{
+ const core={id:"abc",status:"closed",cost:0.0583,startedAt:1795767699.5,closedAt:1795767745.25,tags:{baldbossSession:"bound"}};
+ const s=sessionSchema.parse(core);expect(verifiedSettlement(s,"abc","bound")).not.toBeNull();
+ expect(verifiedSettlement(s,"foreign","bound")).toBeNull();expect(verifiedSettlement(s,"abc","foreign")).toBeNull();
+ expect(verifiedSettlement(sessionSchema.parse({...core,cost:null}),"abc","bound")).toBeNull();
+ expect(verifiedSettlement(sessionSchema.parse({...core,startedAt:0}),"abc","bound")).toBeNull();
+ expect(verifiedSettlement(sessionSchema.parse({...core,startedAt:1795767746}),"abc","bound")).toBeNull();
+ expect(sessionValidationFields({...core,cost:"untrusted",tags:"invalid"})).toEqual(["cost","tags"]);
+});

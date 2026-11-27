@@ -1,8 +1,8 @@
 import { z } from "zod";
-import { agentListSchema,agentDetailSchema,connectionSchema,sessionSchema,providerId,isSettled } from "./contracts";
+import { agentListSchema,agentDetailSchema,connectionSchema,sessionSchema,providerId,isSettled,sessionValidationFields } from "./contracts";
 const origin="https://napster-api.napster.com";
 export class NapsterError extends Error {
- constructor(public readonly kind:"configuration"|"http"|"timeout"|"transport"|"invalid_response"|"unsettled",public readonly status?:number,public readonly retryAfterSeconds?:number){super("Napster "+kind);this.name="NapsterError";}
+ constructor(public readonly kind:"configuration"|"http"|"timeout"|"transport"|"invalid_response"|"unsettled",public readonly status?:number,public readonly retryAfterSeconds?:number,public readonly validationFields?:readonly string[]){super("Napster "+kind);this.name="NapsterError";}
 }
 export function createNapsterReadClient(key:string,transport:typeof fetch=fetch){
  if(!key.trim())throw new NapsterError("configuration");
@@ -15,7 +15,7 @@ export function createNapsterReadClient(key:string,transport:typeof fetch=fetch)
   try{return await response.json();}catch{throw new NapsterError("invalid_response");}
  }
  function parse<T>(schema:z.ZodType<T>,data:unknown){const p=schema.safeParse(data);if(!p.success)throw new NapsterError("invalid_response");return p.data;}
- const getSession=async(id:string)=>{const expected=providerId.parse(id);const result=parse(sessionSchema,await request("/public/sessions/"+encodeURIComponent(expected)));if(result.id!==expected)throw new NapsterError("invalid_response");return result;};
+ const getSession=async(id:string)=>{const expected=providerId.parse(id);const raw=await request("/public/sessions/"+encodeURIComponent(expected));const result=sessionSchema.safeParse(raw);if(!result.success)throw new NapsterError("invalid_response",undefined,undefined,sessionValidationFields(raw));if(result.data.id!==expected)throw new NapsterError("invalid_response",undefined,undefined,["id"]);return result.data;};
  return {
   listAgents:async()=>parse(agentListSchema,await request("/public/agents")),
   getAgent:async(id:string)=>{const expected=providerId.parse(id);const a=parse(agentDetailSchema,await request("/public/agents/"+encodeURIComponent(expected)));if(a.id!==expected)throw new NapsterError("invalid_response");return a;},

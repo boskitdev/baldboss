@@ -1,6 +1,7 @@
 // Pre-deploy read-only checks, using the deployment's existing injected credentials.
 import {neon} from "@neondatabase/serverless";
 import {spawnSync} from "node:child_process";
+import {sessionSchema,verifiedSettlement,sessionValidationFields} from "../src/integrations/napster/contracts.ts";
 const e=process.env;
 if(e.VERCEL_ENV!=="preview"||e.VERCEL_GIT_COMMIT_REF!=="live-hardening"||e.BALDBOSS_LIVE_STAGING!=="1")process.exit(0);
 if(e.VERCEL_GIT_REPO_OWNER!=="boskitdev"||e.VERCEL_GIT_REPO_SLUG!=="baldboss"||e.VERCEL_BRANCH_URL!=="baldboss-git-live-hardening-boskit.vercel.app"||e.BALDBOSS_PREVIEW_ISOLATED!=="1"||e.BALDBOSS_DEADLINE_URL!=="https://baldboss-git-live-hardening-boskit.vercel.app/api/internal/deadline")throw Error("Invalid staging metadata");
@@ -21,9 +22,17 @@ if(!/^baldboss-[a-z0-9]+-boskit\.vercel\.app$/.test(e.VERCEL_URL??"")||e.BALDBOS
 console.log("BALDBOSS_ACTIVATION_CONFIG "+JSON.stringify({approvedActiveIdentity,toolSecretFormat:e.BALDBOSS_TOOL_CALLBACK_SECRET.length>=32&&e.BALDBOSS_TOOL_CALLBACK_SECRET.length<=512}));
 console.log("BALDBOSS_STAGE_PREFLIGHT "+JSON.stringify({isolatedDatabase:true,exclusiveBudgetHandoff:true,credentialsPresent:true,admissionDisabled:true}));
 const api=async(path)=>{const response=await fetch("https://napster-api.napster.com"+path,{headers:{"X-Api-Key":e.NAPSTER_API,Accept:"application/json"},redirect:"error",signal:AbortSignal.timeout(12000)});if(!response.ok)throw Error("Provider preflight HTTP "+response.status);return response.json();};
-if(recovery){const rows=await sql`SELECT id,provider_connection_id,status FROM sessions WHERE budget_pool='reserve' AND reconciled_at IS NULL`;const s=rows[0];if(rows.length!==1||s.status!=="ending"||!s.provider_connection_id||!/^[a-zA-Z0-9_-]{1,200}$/.test(s.provider_connection_id))throw Error("Unsafe recovery state");const x=await api("/public/sessions/"+encodeURIComponent(s.provider_connection_id));const roles=(x.conversation?.items??[]).map(i=>i.role);console.log("BALDBOSS_RECOVERY_OBSERVATION "+JSON.stringify({idMatches:x.id===s.provider_connection_id,tagMatches:x.tags?.baldbossSession===s.id,tagPresent:x.tags?.baldbossSession!==undefined,status:x.status,cost:typeof x.cost==="number"?x.cost:null,startedAtType:typeof x.startedAt,closedAtType:typeof x.closedAt,userTurns:roles.filter(r=>r==="user").length,bossTurns:roles.filter(r=>r==="agent").length}));if(x.id!==s.provider_connection_id||x.status!=="closed"||typeof x.cost!=="number")throw Error("Provider closure not confirmed; do not replace staging runtime");}
-let inventory=0;let cleared=false;
-for(let page=0;page<20;page++){const result=await api("/public/sessions?pageSize=100&pageIndex="+page);if(!Array.isArray(result.items)||result.items.some(s=>!["closed","failed"].includes(s.status)))throw Error("Provider inventory contains unresolved session");inventory+=result.items.length;if(result.items.length<100){if(result.totalCount!==undefined&&inventory!==result.totalCount)throw Error("Provider inventory incomplete");cleared=true;break;}}
+if(recovery){
+ const rows=await sql`SELECT id,provider_connection_id,status FROM sessions WHERE budget_pool='reserve' AND reconciled_at IS NULL`;
+ const s=rows[0];if(rows.length!==1||s.status!=="ending"||!s.provider_connection_id||!/^[a-zA-Z0-9_-]{1,200}$/.test(s.provider_connection_id))throw Error("Unsafe recovery state");
+ const x=await api("/public/sessions/"+encodeURIComponent(s.provider_connection_id));
+ const parsed=sessionSchema.safeParse(x);const evidence=parsed.success?verifiedSettlement(parsed.data,s.provider_connection_id,s.id):null;
+ console.log("BALDBOSS_RECOVERY_PARSER "+JSON.stringify({valid:parsed.success,verifiedSettlement:!!evidence,invalidFields:sessionValidationFields(x),historyStatus:parsed.success?(parsed.data.historyIssue??(parsed.data.conversation?"parsed":"absent")):"unparsed",conversationType:x.conversation===null?"null":typeof x.conversation,startedAtInteger:Number.isInteger(x.startedAt),closedAtInteger:Number.isInteger(x.closedAt),cost:evidence?.cost??null}));
+ if(!evidence)throw Error("Actual provider response failed settlement validation; do not replace runtime");
+}
+
+let inventory=0;let cleared=false;const inventoryIds=new Set();
+for(let page=0;page<20;page++){const result=await api("/public/sessions?pageSize=100&pageIndex="+page);if(!Array.isArray(result.items)||result.items.some(s=>!["closed","failed"].includes(s.status)))throw Error("Provider inventory contains unresolved session");for(const raw of result.items){const parsed=sessionSchema.safeParse(raw);if(!parsed.success||inventoryIds.has(parsed.data.id))throw Error("Provider inventory schema or identity mismatch");inventoryIds.add(parsed.data.id);}inventory+=result.items.length;if(result.items.length<100){if(result.totalCount!==undefined&&inventory!==result.totalCount)throw Error("Provider inventory incomplete");cleared=true;break;}}
 if(!cleared)throw Error("Provider inventory incomplete");
 const agent=await api("/public/agents/6a571641-715a-4233-a916-fa49ecc9de0b");
 if(agent.id!=="6a571641-715a-4233-a916-fa49ecc9de0b"||agent.functions?.length!==11||new Set(agent.functions).size!==11)throw Error("Provider attachment mismatch");
