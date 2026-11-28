@@ -40,4 +40,23 @@ try{
   console.log("BALDBOSS_BROWSER_VERIFIED "+JSON.stringify({width,height,captionLayoutDelta:delta(before,talking),modalLayoutDelta:delta(talking,after),...result,focusRestored:restored,screenshotSha256:createHash("sha256").update(png).digest("hex")}));
   await page.close();
  }
+ const studio=await build({entryPoints:["tests/browser/studio-fixture.tsx"],bundle:true,write:false,format:"iife",jsx:"automatic",define:{"process.env.NODE_ENV":'"production"'},plugins:[{name:"fixture-server-action",setup(b){b.onResolve({filter:/admin\/studio\/actions$/},()=>({path:"studio",namespace:"fixture-action"}));b.onLoad({filter:/.*/,namespace:"fixture-action"},()=>({contents:"export async function studioAction(previous,form){return {success:'Fixture only: '+form.get('namespace')}}",loader:"js"}));}}]});
+ for(const [width,height] of [[1280,800],[390,844]]){
+  const page=await browser.newPage();await page.setViewport({width,height});const errors=[];page.on("pageerror",e=>errors.push(e.message));
+  await page.setRequestInterception(true);page.on("request",r=>r.url().startsWith("data:")||r.url()==="about:blank"?r.continue():r.abort());
+  const js=studio.outputFiles[0].text.replace(/<\/script/gi,"<\\/script");
+  await page.setContent('<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><style>'+css+'</style></head><body><div id="root"></div><script>'+js+'</script></body></html>');
+  await page.waitForSelector("#edit",{visible:true});
+  const before=await page.evaluate(()=>({body:document.body.innerText,overflow:document.documentElement.scrollWidth-innerWidth}));
+  if(!before.body.includes("Fixture Reviewer")||!before.body.includes("Fixture Review v1")||before.overflow>1)throw Error("Registry render failed");
+  const screenshot=await page.screenshot({path:"public/verification/studio-"+width+"x"+height+".png",fullPage:true});
+  await page.$eval("#edit",e=>e.open=true);
+  await page.evaluate(()=>{const d=[...document.querySelectorAll("#edit details")].find(e=>e.querySelector("summary")?.textContent==="The Pitch");if(!d)throw Error("Pitch editor missing");d.open=true;});
+  const edit=await page.evaluate(()=>{const label=[...document.querySelectorAll("#edit label")].find(e=>e.textContent?.startsWith("Conversation instructions"));const field=label?.querySelector("textarea");if(!field)throw Error("Behavior editor missing");field.setAttribute("data-test","behavior");return field.value;});
+  await page.$eval('[data-test="behavior"]',e=>{e.focus();const setter=Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,"value").set;setter.call(e,"");e.dispatchEvent(new Event("input",{bubbles:true}));});await page.type('[data-test="behavior"]',"Changed conversation guidance.");
+  const saved=await page.evaluate(()=>{const raw=document.querySelector('#edit textarea[name="configuration"]');const config=JSON.parse(raw.value);return {behavior:config.meetingPolicyOverride.stagePlan.stages.pitch.behavior,overflow:document.documentElement.scrollWidth-innerWidth};});
+  if(saved.behavior!=="Changed conversation guidance."||saved.overflow>1||errors.length)throw Error("Studio editor verification failed "+JSON.stringify({saved,errors,edit}));
+  console.log("BALDBOSS_STUDIO_BROWSER_VERIFIED "+JSON.stringify({width,height,registryVisible:true,editableBehavior:true,overflow:saved.overflow,screenshotSha256:createHash("sha256").update(screenshot).digest("hex")}));
+  await page.close();
+ }
 }finally{await browser?.close();rmSync(tmp,{recursive:true,force:true});}
