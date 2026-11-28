@@ -3,6 +3,7 @@ import { assessmentSchema,normalizeResearch,researchSchema,validateAssessment,ty
 const text=z.string().min(1).max(16000),ids=z.array(z.uuid()).max(100);
 const noArgs=z.object({}).strict();
 const legacyTransition=z.object({reason:text,proposal:z.object({summary:text,fields:z.record(z.string(),text)}).strict().optional()}).strict();
+export const providerStageTransition=z.object({reason:z.string().trim().min(1).max(1000),proposalSummary:z.string().trim().min(1).max(4000)}).strict();
 export const flatTransition=z.object({reason:text,proposalSummary:text,proposalFields:z.array(z.object({key:z.string().regex(/^[a-zA-Z0-9_-]{1,100}$/).refine(k=>!["__proto__","constructor","prototype"].includes(k)),value:text}).strict()).max(12).optional()}).strict().refine(v=>new Set((v.proposalFields??[]).map(f=>f.key)).size===(v.proposalFields??[]).length,"Duplicate proposal field");
 export const stageTransitionSchema=z.union([legacyTransition,flatTransition]).transform(v=>"proposalSummary" in v?{reason:v.reason,proposal:{summary:v.proposalSummary,fields:Object.fromEntries((v.proposalFields??[]).map(f=>[f.key,f.value]))}}:v);
 export const toolRegistry={
