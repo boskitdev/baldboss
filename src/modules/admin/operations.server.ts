@@ -1,6 +1,8 @@
+import {loadAssignedRubric} from "@/modules/bosses/assigned-rubric.server";
+import {buildBossSnapshot} from "@/modules/bosses/configuration";
 import "server-only";
 import {ActivationError,activationStep} from "@/modules/sessions/activation-error";
-import {stagingDeployment,stagingHandoffVerified,STAGING_BOSS,STAGING_AGENT,STAGING_ORIGIN} from "@/modules/sessions/execution-policy";
+import {stagingDeployment,stagingHandoffVerified,approvedRegistryMapping,STAGING_ORIGIN} from "@/modules/sessions/execution-policy";
 import {assertStagingRequest} from "@/modules/sessions/execution-request.server";
 import {prepareStagingRouting} from "@/integrations/napster/staging-routing.server";
 import {and,eq,inArray,sql,desc} from "drizzle-orm";
@@ -50,18 +52,19 @@ export async function enableControlledAdmission(actor:string,input:unknown){
  const g=await activationStep("ADMIN_DATABASE_LOCK",()=>admin(tx,actor));
  if(g.liveEnabled||!stagingHandoffVerified(g.usagePolicy)||g.reserveBudgetMicrousd>30000000n||g.reserveReservedMicrousd!==0n)throw new ActivationError("HANDOFF_OR_BUDGET");
  const [unresolved]=await tx.select({id:sessions.id}).from(sessions).where(and(eq(sessions.budgetPool,"reserve"),sql`${sessions.reconciledAt} IS NULL`)).limit(1);if(unresolved)throw new ActivationError("PREVIOUS_SESSION_UNRESOLVED");
- const [b]=await tx.select().from(bosses).where(eq(bosses.id,value.bossId));if(!b||b.id!==STAGING_BOSS||b.napsterAgentId!==STAGING_AGENT||!["draft","published"].includes(b.status)||!b.rubricVersionId||(b.researchConfig as {syncStatus?:string}).syncStatus!=="matched")throw new ActivationError("BOSS_MAPPING");
- const ledger=schedulerLedger(g.usagePolicy);if(!schedulerActivationAvailable(ledger,500,Math.floor(Date.now()/1000),52))throw new ActivationError("SCHEDULER_CAPACITY");
+ const [b]=await tx.select().from(bosses).where(eq(bosses.id,value.bossId));if(!b||!approvedRegistryMapping(b.id,b.napsterAgentId)||!["draft","published"].includes(b.status)||!b.rubricVersionId||(b.researchConfig as {syncStatus?:string}).syncStatus!=="matched")throw new ActivationError("BOSS_MAPPING");
+ const ledger=schedulerLedger(g.usagePolicy);if(!schedulerActivationAvailable(ledger,500,Math.floor(Date.now()/1000),value.mode==="evaluation"?84:52))throw new ActivationError("SCHEDULER_CAPACITY");
  let smokeAccepted=false;
  if(value.mode==="evaluation"&&!value.authorizeFullEvaluation){
   const previous=readSupervised(g.usagePolicy);if(!value.acceptSmoke||previous?.clerkId!==value.clerkId||previous?.bossId!==value.bossId)throw new ActivationError("SMOKE_ACCEPTANCE_REQUIRED");
   const [closed]=await tx.select({id:sessions.id}).from(sessions).innerJoin(users,eq(sessions.userId,users.id)).where(and(eq(users.clerkUserId,value.clerkId),eq(sessions.bossId,value.bossId),eq(sessions.budgetPool,"reserve"),eq(sessions.status,"completed"),sql`${sessions.configSnapshot}->>'supervisedMode' = 'smoke' AND ${sessions.providerClosedAt} IS NOT NULL AND ${sessions.reconciledAt} IS NOT NULL`)).orderBy(desc(sessions.endedAt)).limit(1);if(!closed)throw new ActivationError("SMOKE_NOT_SETTLED");
   const [invoked]=await tx.select({id:auditLogs.id}).from(auditLogs).where(and(eq(auditLogs.resourceId,closed.id),eq(auditLogs.resourceType,"session"),eq(auditLogs.action,"provider-tool-invoked"),eq(auditLogs.outcome,"success"))).limit(1);if(!invoked)throw new ActivationError("SMOKE_TOOL_EVIDENCE");smokeAccepted=true;
  }
- const routing=await prepareStagingRouting();
- const supervisedTest=supervisedSchema.parse({mode:value.mode,clerkId:value.clerkId,bossId:value.bossId,riskRevision:SUPERVISED_RISK_REVISION,smokeAccepted,...(value.mode==="evaluation"&&value.authorizeFullEvaluation?{fullEvaluationAuthorized:true}:{})});
+ const assigned=await loadAssignedRubric(tx,b.rubricVersionId);buildBossSnapshot(b,assigned.rubric,g.meetingPolicy);
+ const routing=await prepareStagingRouting(b.napsterAgentId);
+ const supervisedTest=supervisedSchema.parse({binding:{configRevision:b.configRevision,agentId:b.napsterAgentId,rubricVersionId:b.rubricVersionId},mode:value.mode,clerkId:value.clerkId,bossId:value.bossId,riskRevision:SUPERVISED_RISK_REVISION,smokeAccepted,...(value.mode==="evaluation"&&value.authorizeFullEvaluation?{fullEvaluationAuthorized:true}:{})});
  await tx.update(appConfig).set({usagePolicy:{...g.usagePolicy as object,controlledTestEnabled:true,supervisedTest,liveExecution:{deployment,origin:STAGING_ORIGIN}},revision:g.revision+1,updatedAt:new Date()}).where(eq(appConfig.id,"global"));
- await log(tx,actor,"enable-supervised-admission","settings","global",{mode:value.mode,bossId:value.bossId,riskRevision:SUPERVISED_RISK_REVISION,smokeAccepted,fullEvaluationAuthorized:value.mode==="evaluation"&&value.authorizeFullEvaluation===true,deployment,routing});
+ await log(tx,actor,"enable-supervised-admission","settings","global",{mode:value.mode,bossId:value.bossId,configRevision:b.configRevision,rubricVersionId:b.rubricVersionId,riskRevision:SUPERVISED_RISK_REVISION,smokeAccepted,fullEvaluationAuthorized:value.mode==="evaluation"&&value.authorizeFullEvaluation===true,deployment,routing});
  })));}
 export async function checkAccounting(actor:string){return withDatabase(db=>db.transaction(async tx=>{await admin(tx,actor);
  const result=await tx.execute(sql`with totals as (select user_id,sum(granted_delta_seconds) granted,sum(reserved_delta_seconds) reserved,sum(charged_delta_seconds) charged from usage_ledger group by user_id), pools as (select budget_pool,sum(reserved_delta_microusd) reserved,sum(charged_delta_microusd) charged from usage_ledger group by budget_pool) select (select count(*)::int from users u left join totals t on t.user_id=u.id where u.granted_seconds<>coalesce(t.granted,0) or u.reserved_seconds<>coalesce(t.reserved,0) or u.charged_seconds<>coalesce(t.charged,0)) as user_mismatches,(select count(*)::int from app_config g where g.public_reserved_microusd<>coalesce((select reserved from pools where budget_pool='public'),0) or g.public_charged_microusd<>coalesce((select charged from pools where budget_pool='public'),0) or g.reserve_reserved_microusd<>coalesce((select reserved from pools where budget_pool='reserve'),0) or g.reserve_charged_microusd<>coalesce((select charged from pools where budget_pool='reserve'),0)) as pool_mismatches`);

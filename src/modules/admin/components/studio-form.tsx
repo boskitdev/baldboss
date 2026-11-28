@@ -5,7 +5,7 @@ import {SlugInput} from "@/common/components/form/slug-input";
 import {Textarea} from "@/common/components/ui/textarea";
 import {Input} from "@/common/components/ui/input";
 import {Select} from "@/common/components/ui/select";
-import {defaultStagePlan,stageKeys,optionalActions,platformActions,stagePlanSchema,type StageKey} from "@/config/stage-plan";
+import {defaultStagePlan,stageKeys,optionalActions,platformActions,type StagePlan,type StageKey} from "@/config/stage-plan";
 import {statusLabel} from "@/modules/sessions/presentation";
 import {policyLabels} from "./studio-detail-labels";
 import {Button} from "@/common/components/ui/button";
@@ -22,7 +22,7 @@ export function StudioForm({namespace,id,draftId,slug:initialSlug,configuration,
  const set=(key:string,value:unknown)=>setRaw(JSON.stringify({...config,[key]:value},null,2));
  const textField=(key:string,label:string,long=false)=><label className="block space-y-1" key={key}><span className="text-sm font-medium">{label}</span>{long?<Textarea rows={3} value={str(config?.[key])} onChange={e=>set(key,e.target.value)}/>:<Input value={str(config?.[key])} onChange={e=>set(key,e.target.value)}/>}</label>;
  const rows=list(config?.items),contexts=list(config?.requiredContext),bands=list(config?.scoringBands),evidence=object(config?.evidencePolicy),verdict=object(config?.verdictRules),verdictBands=list(verdict.bands),strategy=object(config?.improvementStrategy),report=object(config?.reportConfig),meeting=object(config?.meetingPolicyOverride);
- const stagePlan=stagePlanSchema.safeParse(meeting.stagePlan).data??defaultStagePlan();
+ const stagePlan=object(meeting.stagePlan).version===1?meeting.stagePlan as StagePlan:defaultStagePlan();
  const chosen=options.find(o=>o.id===config?.rubricVersionId)?.criteria??[];
  const editStage=(key:StageKey,field:string,value:unknown)=>set("meetingPolicyOverride",{...meeting,stagePlan:{...stagePlan,stages:{...stagePlan.stages,[key]:{...stagePlan.stages[key],[field]:value}}}});
  function changeRow(key:string,items:Config[],index:number,field:string,value:unknown){set(key,items.map((item,i)=>i===index?{...item,[field]:value}:item));}

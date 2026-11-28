@@ -6,7 +6,7 @@ import {appConfig,users,bosses,sessions,usageLedger,auditLogs} from "@/integrati
 import {buildBossSnapshot} from "@/modules/bosses/configuration";
 import {loadAssignedRubric} from "@/modules/bosses/assigned-rubric.server";
 import {calculateReservation,reservationPolicy,settlementDeltas,unfinishedStatuses,type ReservationPolicy} from "./admission";
-import {controlledReady,readSupervised,activeReservation,reserveBudgetAvailable,SUPERVISED_RISK_REVISION} from "./controlled-policy";
+import {controlledReady,readSupervised,authorizedRegistryRevision,activeReservation,reserveBudgetAvailable,SUPERVISED_RISK_REVISION} from "./controlled-policy";
 import {newClock,setupTiming} from "./meeting-clock";
 import {schedulerLedger,reserveScheduler} from "@/integrations/scheduler/accounting";
 import {schedulerCeiling} from "@/integrations/scheduler/accounting.server";
@@ -29,7 +29,7 @@ async function reserve(ownerId:string,input:unknown,policy:ReservationPolicy|nul
  const [active]=await tx.select({id:sessions.id}).from(sessions).where(and(eq(sessions.userId,ownerId),inArray(sessions.status,[...unfinishedStatuses]))).limit(1);if(active)throw Error("Unfinished session exists");
  const [b]=await tx.select().from(bosses).where(and(eq(bosses.id,v.bossId),controlled?inArray(bosses.status,["draft","published"]):eq(bosses.status,"published"))).for("share");if(!b||!b.rubricVersionId)throw Error("Published Boss required");
  if(!fixture&&!controlled)throw Error("Provider deadline and rate-limit readiness unresolved");
- if(controlled&&(b.researchConfig as {syncStatus?:string}).syncStatus!=="matched")throw Error("Provider configuration not verified");
+ if(controlled&&(!authorizedRegistryRevision(g.usagePolicy,b)||(b.researchConfig as {syncStatus?:string}).syncStatus!=="matched"))throw Error("Provider configuration not verified");
  const {rubric}=await loadAssignedRubric(tx,b.rubricVersionId);
  const [n]=await tx.select({value:count()}).from(sessions).where(inArray(sessions.status,[...unfinishedStatuses]));
  const {seconds,cost:activeCost}=calculateReservation({available:u.grantedSeconds-u.chargedSeconds-u.reservedSeconds,budget:controlled?reserveBudgetAvailable(g.reserveBudgetMicrousd,g.reserveChargedMicrousd,g.reserveReservedMicrousd):g.publicBudgetMicrousd-g.publicChargedMicrousd-g.publicReservedMicrousd,unfinished:n.value,policy:actualPolicy});
