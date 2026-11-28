@@ -38,6 +38,11 @@ try{
   const restored=await page.evaluate(()=>document.activeElement?.id==="offer");
   if(!restored)throw Error("Dialog did not restore focus");
   console.log("BALDBOSS_BROWSER_VERIFIED "+JSON.stringify({width,height,captionLayoutDelta:delta(before,talking),modalLayoutDelta:delta(talking,after),...result,focusRestored:restored,screenshotSha256:createHash("sha256").update(png).digest("hex")}));
+  await page.click("#verdict");await page.waitForSelector('dialog[open] [aria-label="Final meeting decision"]',{visible:true});const verdictAfter=await measure();
+  const ending=await page.evaluate(()=>{const d=document.querySelector("dialog"),r=d.getBoundingClientRect();return {center:Math.abs(r.x+r.width/2-innerWidth/2)<2&&Math.abs(r.y+r.height/2-innerHeight/2)<2,visibleActions:[...d.querySelectorAll("button")].every(b=>{const x=b.getBoundingClientRect();return x.top>=0&&x.bottom<=innerHeight+1;}),sameAvatar:window.__avatar===document.querySelector('[aria-label="Boss video"] > div')};});
+  if(!ending.center||!ending.visibleActions||!ending.sameAvatar||delta(talking,verdictAfter)>1)throw Error("Verdict geometry failed "+JSON.stringify(ending));
+  const vpng=await page.screenshot({path:"public/verification/verdict-"+width+"x"+height+".png"});await page.click('dialog button');await page.waitForFunction(()=>!document.querySelector("dialog[open]"));
+  console.log("BALDBOSS_VERDICT_BROWSER_VERIFIED "+JSON.stringify({width,height,...ending,layoutDelta:delta(talking,verdictAfter),screenshotSha256:createHash("sha256").update(vpng).digest("hex")}));
   await page.close();
  }
  const studio=await build({entryPoints:["tests/browser/studio-fixture.tsx"],bundle:true,write:false,format:"iife",jsx:"automatic",define:{"process.env.NODE_ENV":'"production"'},plugins:[{name:"fixture-server-action",setup(b){b.onResolve({filter:/admin\/studio\/actions$/},()=>({path:"studio",namespace:"fixture-action"}));b.onLoad({filter:/.*/,namespace:"fixture-action"},()=>({contents:"export async function studioAction(previous,form){return form.get('operation')==='inspect-tools'?{tools:{bossId:form.get('id'),revision:4,checkedAt:'2026-11-28T00:00:00Z',attached:['get_session_state'],total:1,unreadable:0,unrecognized:0,nativeSearch:true}}:{success:'Fixture only: '+form.get('namespace')}}",loader:"js"}));}}]});
