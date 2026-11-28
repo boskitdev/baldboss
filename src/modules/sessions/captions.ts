@@ -1,5 +1,5 @@
 import type {VoiceEvent} from "@/integrations/napster/events";
-export type Caption={key:string;speaker:"user"|"boss";text:string;state:"partial"|"observed_end"|"completed";providerItemId?:string;providerTalkId?:string;interrupted?:boolean;sequence?:number;generation?:string;observedAt?:number;speechStarted?:boolean;speechEnded?:boolean};
+export type Caption={key:string;speaker:"user"|"boss";text:string;state:"partial"|"observed_end"|"completed";providerItemId?:string;providerTalkId?:string;interrupted?:boolean;sequence?:number;generation?:string;observedAt?:number;speechStarted?:boolean;speechEnded?:boolean;speechEndTalkId?:string;speechEndedAt?:number};
 // Sequence is assigned to the first observation, never to completion. Only exact IDs may reach across intervening turns.
 export function accumulateCaption(rows:Caption[],event:VoiceEvent,generation="current",now=Date.now()):Caption[]{
  if(event.type==="connection")return rows;
@@ -18,7 +18,7 @@ export function accumulateCaption(rows:Caption[],event:VoiceEvent,generation="cu
   }
   const i=exact>=0?exact:!id&&adjacent>=0&&(rows[adjacent].speechStarted||rows[adjacent].state==="partial")&&!rows[adjacent].speechEnded?adjacent:-1;
   if(i<0)return rows;
-  return patch(i,{speechEnded:true,state:rows[i].state==="completed"?"completed":"observed_end",...(event.state==="canceled"?{interrupted:true}:{})});
+  return patch(i,{speechEnded:true,speechEndedAt:now,...(speaker==="boss"&&id&&rows[i].providerTalkId===id?{speechEndTalkId:id}:{}),state:rows[i].state==="completed"?"completed":"observed_end",...(event.state==="canceled"?{interrupted:true}:{})});
  }
  let i=exact;
  // No-ID or different ID fallback is restricted to the immediately adjacent fresh turn.

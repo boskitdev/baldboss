@@ -4,7 +4,8 @@ import {z} from "zod";
 import {withDatabase} from "@/integrations/database/transaction.server";
 import {sessions,sessionEvents,sessionMessages,proposalRevisions,assessments,contributions,researchFindings,evaluationReports,users,appConfig} from "@/integrations/database/schema";
 import {proposalSchema,applyAcceptedChanges,runtimeRubricSchema} from "@/modules/evaluation/engine";
-import {planExtensionDecision,decisionWindow,type ExtensionDecision} from "./compact-policy";
+import {planExtensionDecision,decisionWindow,type ExtensionDecision,type WarningObservation} from "./compact-policy";
+import type {VoiceDraftDecision} from "./voice-draft-policy";
 import {activeLimit} from "./meeting-clock";
 import {isSmoke,supervisedAccess,supervisedSnapshotAllowed} from "./controlled-policy";
 import {stageBoundaryJob} from "@/integrations/scheduler/qstash";
@@ -72,13 +73,25 @@ export async function proposeChange(owner:string,id:string,version:number,key:st
  const updated=await event(tx,s,key,"contribution_proposed",{}, {contributionId:c.id});return {contribution:c,session:updated};
  }));
 }
-// Called only by authenticated user action, never from a provider-relayed tool.
-export async function resolveUserChange(owner:string,id:string,version:number,key:string,contributionId:string,decision:"accepted"|"rejected"){
+// Explicit owner action or narrowly delegated, reversible plan decision from an authenticated provider callback.
+export async function resolveUserChange(owner:string,id:string,version:number,key:string,contributionId:string,decision:"accepted"|"rejected",voice?:VoiceDraftDecision){
  z.uuid().parse(contributionId);z.enum(["accepted","rejected"]).parse(decision);
  return withDatabase(db=>db.transaction(async tx=>{const s=await locked(tx,owner,id,version,key);idle(s,"improvement");withinStage(s);
+ if(voice){const policy=(s.configSnapshot as {meetingPolicy?:{allowVoiceDraftChanges?:boolean}}).meetingPolicy;const ctx=s.contextState as {live?:{generation?:string}};const [pending]=await tx.select({field:contributions.fieldKey}).from(contributions).where(and(eq(contributions.id,contributionId),eq(contributions.sessionId,id),eq(contributions.status,"proposed")));if(snapshot(s).providerMode!=="napster"||policy?.allowVoiceDraftChanges!==true||!ctx.live?.generation||!pending?.field.startsWith("plan_"))throw Error("Voice draft decision not authorized");}
  if(decision==="accepted"){const [proposal]=await tx.select({fieldKey:contributions.fieldKey,beforeValue:sql<string|null>`${contributions.beforeValue}::text`}).from(contributions).where(and(eq(contributions.id,contributionId),eq(contributions.sessionId,id),eq(contributions.status,"proposed")));if(!proposal)throw Error("Contribution unavailable");const [original]=await tx.select().from(proposalRevisions).where(and(eq(proposalRevisions.sessionId,id),eq(proposalRevisions.revisionNo,0)));if(!original)throw Error("Original unavailable");const accepted=await tx.select({id:contributions.id,fieldKey:contributions.fieldKey,beforeValue:sql<string>`${contributions.beforeValue}::text`,afterValue:sql<string>`${contributions.afterValue}::text`}).from(contributions).where(and(eq(contributions.sessionId,id),eq(contributions.status,"accepted"))).orderBy(asc(contributions.resolvedAt),asc(contributions.id));const content=applyAcceptedChanges(proposalSchema.parse(original.content),accepted.map(c=>({...c,beforeValue:c.beforeValue===null?null:JSON.parse(c.beforeValue),afterValue:c.afterValue===null?null:JSON.parse(c.afterValue)})));const current=proposal.fieldKey==="summary"?content.summary:(Object.hasOwn(content.fields,proposal.fieldKey)?content.fields[proposal.fieldKey]:null);const before=proposal.beforeValue===null?null:JSON.parse(proposal.beforeValue);if(current!==before)throw Error("Contribution base is stale");}
  const [c]=await tx.update(contributions).set({status:decision,resolvedAt:new Date()}).where(and(eq(contributions.id,contributionId),eq(contributions.sessionId,id),eq(contributions.status,"proposed"))).returning();if(!c)throw Error("Contribution unavailable");
- return event(tx,s,key,"contribution_"+decision,{}, {contributionId:c.id,confirmedBy:"user"});
+ return event(tx,s,key,"contribution_"+decision,{}, {contributionId:c.id,confirmedBy:voice?.source??"user",...(voice?{voiceDecision:{...voice,generation:(s.contextState as {live?:{generation?:string}}).live?.generation,proposalVersion:version}}:{})});
+ }));
+}
+// Undo only a still-reversible accepted plan with no dependent mutation of the same field.
+export async function undoDraftChange(owner:string,id:string,version:number,key:string,contributionId:string){
+ return withDatabase(db=>db.transaction(async tx=>{const s=await locked(tx,owner,id,version,key);idle(s,"improvement");withinStage(s);
+ const [c]=await tx.select().from(contributions).where(and(eq(contributions.id,z.uuid().parse(contributionId)),eq(contributions.sessionId,id),eq(contributions.status,"accepted")));
+ if(!c||!c.fieldKey.startsWith("plan_")||c.appliedRevisionId)throw Error("Plan is no longer reversible");
+ const siblings=await tx.select().from(contributions).where(and(eq(contributions.sessionId,id),eq(contributions.fieldKey,c.fieldKey)));
+ if(siblings.some(x=>x.id!==c.id&&(x.status==="proposed"||x.status==="accepted"&&(x.resolvedAt?.getTime()??0)>=(c.resolvedAt?.getTime()??0))))throw Error("A dependent change exists");
+ await tx.update(contributions).set({status:"rejected",resolvedAt:new Date()}).where(eq(contributions.id,c.id));
+ return event(tx,s,key,"contribution_undone",{}, {contributionId:c.id,confirmedBy:"user"});
  }));
 }
 export async function freezeRevision(owner:string,id:string,version:number,key:string){
@@ -136,7 +149,7 @@ export async function offerPitchExtension(owner:string,id:string,version:number,
  const result=await withDatabase(db=>db.transaction(async tx=>{const s=await locked(tx,owner,id,version,key);idle(s,"pitch");withinStage(s);if(isSmoke(s.configSnapshot))throw Error("Smoke test cannot extend");const p=snapshot(s),ctx=s.contextState as {live?:{generation?:string};extensionDecision?:ExtensionDecision};if(ctx.extensionDecision&&Date.parse(ctx.extensionDecision.decisionDeadline)>Date.now())return s;if(p.providerMode==="napster"){if(!ctx.live?.generation)throw Error("Missing generation");const [g]=await tx.select().from(appConfig).where(eq(appConfig.id,"global"));const [u]=await tx.select().from(users).where(eq(users.id,owner));if(!u||!supervisedAccess(g?.usagePolicy,u.clerkUserId,s.bossId,process.env.BALDBOSS_TEST_CLERK_IDS)||!supervisedSnapshotAllowed(s.configSnapshot,g?.usagePolicy,u.clerkUserId,s.bossId,process.env.BALDBOSS_TEST_CLERK_IDS))throw Error("Provider deadline extension not authorized");}
  const plan=planExtensionDecision({now:Date.now(),stageDeadline:s.stageDeadlineAt!.getTime(),activeDeadline:activeLimit(s).getTime(),extensions:s.pitchExtensions,maxExtensions:p.meetingPolicy.pitchMaxExtensions,extensionSeconds:p.meetingPolicy.pitchExtensionSeconds,warningSeconds:p.meetingPolicy.pitchWarningSeconds,reserveSeconds:p.reservationPolicy.finalizationReserveSeconds+20+Math.min(p.meetingPolicy.assessmentHardTimeoutSeconds,15)*2});if(!plan)throw Error("Extension unavailable");const decision:ExtensionDecision={id:key,generation:ctx.live?.generation??"fixture",originalDeadline:s.stageDeadlineAt!.toISOString(),decisionDeadline:new Date(plan.decisionDeadline).toISOString(),nextDeadline:new Date(plan.nextDeadline).toISOString(),extensionSeconds:p.meetingPolicy.pitchExtensionSeconds,state:"reserved",warningDeadline:new Date(plan.warningDeadline).toISOString()};return event(tx,s,key,"pitch_extension_offered",{stageDeadlineAt:new Date(plan.decisionDeadline),contextState:{...s.contextState as object,extensionDecision:decision}},{decisionId:decision.id});}));return protectStage(result,owner);
 }
-export async function acknowledgePitchWarning(owner:string,id:string,version:number,key:string,decisionId:string,observation:"matched_caption"|"bounded_fallback"){
+export async function acknowledgePitchWarning(owner:string,id:string,version:number,key:string,decisionId:string,observation:WarningObservation){
  const result=await withDatabase(db=>db.transaction(async tx=>{const s=await locked(tx,owner,id,version,key);idle(s,"pitch");withinStage(s);const ctx=s.contextState as {extensionDecision?:ExtensionDecision;live?:{generation?:string}};const d=ctx.extensionDecision;if(!d||d.id!==decisionId||d.generation!==(ctx.live?.generation??"fixture"))throw Error("Stale warning");if(d.state==="awaiting")return s;const ready=decisionWindow(Date.now(),d,observation);if(!ready)throw Error("Decision window unavailable");return event(tx,s,key,"pitch_extension_decision_ready",{stageDeadlineAt:new Date(ready.decisionDeadline),contextState:{...s.contextState as object,extensionDecision:ready}},{decisionId,observation});}));return protectStage(result,owner);
 }
 export async function extendPitch(owner:string,id:string,version:number,key:string,decisionId?:string){

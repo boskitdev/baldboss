@@ -1,0 +1,8 @@
+import {describe,it,expect} from "vitest";
+import {clearDraftDecision,draftDecisionEvidence} from "@/modules/sessions/voice-draft-policy";
+import {adjacentWarningSpeech} from "@/modules/sessions/compact-policy";
+describe("bounded draft delegation",()=>{
+ it("accepts clear agreement and rejects ambiguous or unrelated answers",()=>{expect(clearDraftDecision("That makes sense. Let's do that.","accepted")).toBe(true);expect(clearDraftDecision("Maybe, that sounds good","accepted")).toBe(false);expect(clearDraftDecision("I think that is cool","accepted")).toBe(false);expect(clearDraftDecision("How would that help?","accepted")).toBe(false);expect(clearDraftDecision("No, skip it","rejected")).toBe(true);});
+ it("separates observed provider speech from agent interpretation",()=>{expect(draftDecisionEvidence("Let's do that","accepted",1000,undefined,2000)?.source).toBe("agent_interpreted");expect(draftDecisionEvidence("Let's do that","accepted",1000,[{role:"user",text:"Let's do that",timestamp:1.5,providerItemId:"actual"}],2000)).toMatchObject({source:"provider_observed",providerItemId:"actual"});expect(draftDecisionEvidence("Let's do that","accepted",1000,[{role:"user",text:"Maybe",timestamp:1.5}],2000)).toBeNull();});
+ it("never treats a no-ID speech ending as correlated warning completion",()=>{const row={key:"x",speaker:"boss" as const,text:"Want another minute?",state:"completed" as const,observedAt:1000,speechStarted:true,speechEnded:true,providerTalkId:"t"};expect(adjacentWarningSpeech([row],900)).toBe(false);expect(adjacentWarningSpeech([{...row,speechEndTalkId:"t",speechEndedAt:2000}],900)).toBe(true);});
+});

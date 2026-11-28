@@ -1,6 +1,7 @@
 export const compactMeetingPolicy={pitchSeconds:45,improvementSeconds:60,verdictSeconds:15,assessmentTargetSeconds:15,assessmentHardTimeoutSeconds:30,pitchExtensionSeconds:60,pitchMaxExtensions:3,pitchWarningSeconds:10} as const;
 export const quickReviewSlug="product-idea-quick-review";
-export type ExtensionDecision={id:string;generation:string;originalDeadline:string;decisionDeadline:string;nextDeadline:string;extensionSeconds:number;state?:"reserved"|"awaiting";warningDeadline?:string;warningObservation?:"matched_caption"|"bounded_fallback";warningObservedAt?:string};
+export type WarningObservation="matched_caption"|"adjacent_speech"|"bounded_fallback";
+export type ExtensionDecision={id:string;generation:string;originalDeadline:string;decisionDeadline:string;nextDeadline:string;extensionSeconds:number;state?:"reserved"|"awaiting";warningDeadline?:string;warningObservation?:WarningObservation;warningObservedAt?:string};
 export function planExtensionDecision(input:{now:number;stageDeadline:number;activeDeadline:number;extensions:number;maxExtensions:number;extensionSeconds:number;warningSeconds:number;reserveSeconds:number}){
  const {now,stageDeadline,activeDeadline,extensions,maxExtensions,extensionSeconds,warningSeconds,reserveSeconds}=input;
  if(!Number.isFinite(stageDeadline)||!Number.isFinite(activeDeadline)||now>=stageDeadline||stageDeadline-now>warningSeconds*1000+1500||extensions>=maxExtensions)return null;
@@ -17,7 +18,11 @@ export function verdictInstruction(v:{score:string|null;coverageBps:number;verdi
 export function needsPitchCapture(hasValidCandidate:boolean,hasExtensionDecision:boolean,supervisedEvaluation:boolean){return !hasValidCandidate||hasExtensionDecision||supervisedEvaluation;}
 
 export const extensionWarning="We're running out of pitch time. Would you like another minute?";
-export function decisionWindow(now:number,d:ExtensionDecision,observation:"matched_caption"|"bounded_fallback"){
+export function decisionWindow(now:number,d:ExtensionDecision,observation:WarningObservation){
  if(d.state!=="reserved"||!d.warningDeadline)return null;const warning=Date.parse(d.warningDeadline),reserved=Date.parse(d.decisionDeadline);if(observation==="bounded_fallback"&&now<warning)return null;if(now+13000>reserved)return null;return {...d,state:"awaiting" as const,warningObservation:observation,warningObservedAt:new Date(now).toISOString(),decisionDeadline:new Date(now+13000).toISOString()};
 }
 export function matchesExtensionWarning(text:string){const s=text.toLowerCase().replace(/[^a-z\s]/g,"").replace(/\s+/g," ").trim();return /running out of pitch time/.test(s)&&/would you like another minute/.test(s);}
+
+// SDK sendCommand does not expose a response identity. This is observed adjacent speech,
+// never a claim of command correlation. No-ID endings cannot satisfy it.
+export function adjacentWarningSpeech(rows:import("./captions").Caption[],sentAt:number){const turns=rows.filter(c=>(c.observedAt??0)>=sentAt&&c.speaker==="boss"&&c.speechStarted);const first=turns[0];return !!first&&!!first.providerTalkId&&first.speechEndTalkId===first.providerTalkId&&first.speechEnded===true&&!first.interrupted&&first.state==="completed"&&!rows.some(c=>c.speaker==="user"&&(c.observedAt??0)>=sentAt&&(c.observedAt??0)<=(first.speechEndedAt??0));}
