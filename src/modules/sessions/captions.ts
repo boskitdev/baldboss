@@ -16,7 +16,7 @@ export function accumulateCaption(rows:Caption[],event:VoiceEvent,generation="cu
    if(adjacent>=0&&!rows[adjacent].speechStarted&&!rows[adjacent].speechEnded&&(!id||speaker==="boss"&&!rows[adjacent].providerTalkId))return patch(adjacent,{speechStarted:true,...(id?(speaker==="boss"?{providerTalkId:id}:{providerItemId:id}):{})});
    return append({speechStarted:true,...(id?(speaker==="boss"?{providerTalkId:id}:{providerItemId:id}):{})});
   }
-  const i=exact>=0?exact:!id&&adjacent>=0&&rows[adjacent].speechStarted&&!rows[adjacent].speechEnded?adjacent:-1;
+  const i=exact>=0?exact:!id&&adjacent>=0&&(rows[adjacent].speechStarted||rows[adjacent].state==="partial")&&!rows[adjacent].speechEnded?adjacent:-1;
   if(i<0)return rows;
   return patch(i,{speechEnded:true,state:rows[i].state==="completed"?"completed":"observed_end",...(event.state==="canceled"?{interrupted:true}:{})});
  }
