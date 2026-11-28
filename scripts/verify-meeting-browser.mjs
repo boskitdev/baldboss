@@ -12,6 +12,9 @@ let browser;
 try{
  const installed=spawnSync("npm",["install","--prefix",tmp,"--no-save","--no-package-lock","--ignore-scripts","--no-audit","--no-fund","@sparticuz/chromium@131.0.1","puppeteer-core@23.10.4"],{stdio:"inherit",env:process.env,timeout:65000});
  if(installed.status!==0)throw Error("Browser dependency installation unavailable");
+ // The build container is not Lambda; explicitly select the packaged AL2023 shared-library payload.
+ process.env.AWS_EXECUTION_ENV="AWS_Lambda_nodejs20.x";
+ process.env.LD_LIBRARY_PATH="/tmp/al2023/lib:/tmp/al2/lib:/tmp";
  const require=createRequire(join(tmp,"package.json")),chromium=require("@sparticuz/chromium"),puppeteer=require("puppeteer-core");
  const bundle=await build({entryPoints:["tests/browser/meeting-fixture.tsx"],bundle:true,write:false,format:"iife",jsx:"automatic",define:{"process.env.NODE_ENV":'"production"'}});
  const css=(await postcss([tailwind({base:process.cwd()})]).process(readFileSync("src/app/globals.css","utf8"),{from:resolve("src/app/globals.css")})).css;
