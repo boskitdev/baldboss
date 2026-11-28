@@ -1,0 +1,40 @@
+import {build} from "esbuild";
+import postcss from "postcss";
+import tailwind from "@tailwindcss/postcss";
+import {mkdtempSync,readFileSync,rmSync,writeFileSync,mkdirSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {join,resolve} from "node:path";
+import {spawnSync} from "node:child_process";
+import {createRequire} from "node:module";
+import {createHash} from "node:crypto";
+const tmp=mkdtempSync(join(tmpdir(),"bb-browser-"));
+let browser;
+try{
+ const installed=spawnSync("npm",["install","--prefix",tmp,"--no-save","--no-package-lock","--ignore-scripts","--no-audit","--no-fund","@sparticuz/chromium@131.0.1","puppeteer-core@23.10.4"],{stdio:"inherit",env:process.env,timeout:65000});
+ if(installed.status!==0)throw Error("Browser dependency installation unavailable");
+ const require=createRequire(join(tmp,"package.json")),chromium=require("@sparticuz/chromium"),puppeteer=require("puppeteer-core");
+ const bundle=await build({entryPoints:["tests/browser/meeting-fixture.tsx"],bundle:true,write:false,format:"iife",jsx:"automatic",define:{"process.env.NODE_ENV":'"production"'}});
+ const css=(await postcss([tailwind({base:process.cwd()})]).process(readFileSync("src/app/globals.css","utf8"),{from:resolve("src/app/globals.css")})).css;
+ browser=await puppeteer.launch({headless:true,args:chromium.args,executablePath:await chromium.executablePath(),env:process.env});
+ mkdirSync("public/verification",{recursive:true});
+ for(const [width,height] of [[1280,800],[390,844],[375,667]]){
+  const page=await browser.newPage();await page.setViewport({width,height});
+  await page.setRequestInterception(true);page.on("request",r=>r.url().startsWith("data:")||r.url()==="about:blank"?r.continue():r.abort());
+  const js=bundle.outputFiles[0].text.replace(/<\/script/gi,"<\\/script");
+  await page.setContent('<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><style>'+css+'</style></head><body><div id="root"></div><script>'+js+'</script></body></html>');
+  await page.waitForSelector("#offer",{visible:true});
+  await page.evaluate(()=>{window.__avatar=document.querySelector('[aria-label="Boss video"] > div');});
+  const measure=()=>page.evaluate(()=>{const selectors=['[aria-label="Boss video"]','[aria-label="Your participant"]','[aria-label="Conversation"]','[aria-label="Meeting controls"]'];return selectors.map(s=>{const r=document.querySelector(s).getBoundingClientRect();return [r.x,r.y,r.width,r.height];});});
+  const before=await measure();await page.click("#talk");await new Promise(r=>setTimeout(r,100));const talking=await measure();
+  await page.click("#offer");await page.waitForSelector("dialog[open]",{visible:true});const after=await measure();
+  const result=await page.evaluate(()=>{const d=document.querySelector("dialog"),r=d.getBoundingClientRect(),inside=(x)=>{const b=x.getBoundingClientRect();return b.left>=0&&b.top>=0&&b.right<=innerWidth+1&&b.bottom<=innerHeight+1;};return {modal:d.matches(":modal"),centerX:Math.abs(r.x+r.width/2-innerWidth/2),centerY:Math.abs(r.y+r.height/2-innerHeight/2),inside:inside(d),allActions:[...d.querySelectorAll("button")].every(inside),focus:d.contains(document.activeElement),sameAvatar:window.__avatar===document.querySelector('[aria-label="Boss video"] > div'),scrollX:document.documentElement.scrollWidth-innerWidth};});
+  const delta=(a,b)=>Math.max(...a.flatMap((x,i)=>x.map((v,j)=>Math.abs(v-b[i][j]))));
+  if(delta(before,talking)>1||delta(talking,after)>1||!result.modal||result.centerX>2||result.centerY>2||!result.inside||!result.allActions||!result.focus||!result.sameAvatar||result.scrollX>1)throw Error("Workspace geometry failed "+JSON.stringify({width,height,before,talking,after,result}));
+  const png=await page.screenshot({path:"public/verification/meeting-"+width+"x"+height+".png"});
+  await page.click('dialog button');await page.waitForFunction(()=>!document.querySelector("dialog[open]"));
+  const restored=await page.evaluate(()=>document.activeElement?.id==="offer");
+  if(!restored)throw Error("Dialog did not restore focus");
+  console.log("BALDBOSS_BROWSER_VERIFIED "+JSON.stringify({width,height,captionLayoutDelta:delta(before,talking),modalLayoutDelta:delta(talking,after),...result,focusRestored:restored,screenshotSha256:createHash("sha256").update(png).digest("hex")}));
+  await page.close();
+ }
+}finally{await browser?.close();rmSync(tmp,{recursive:true,force:true});}

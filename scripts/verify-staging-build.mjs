@@ -21,6 +21,8 @@ if(e.VERCEL_ENV==="preview"&&e.VERCEL_GIT_COMMIT_REF==="product-completion"&&e.B
   const result=spawnSync(cmd,args,{stdio:"inherit",env:{...e,BALDBOSS_RUN_DB_TESTS:"1",BALDBOSS_LIVE_STAGING:"0"}});
   if(result.status!==0)throw Error("Isolated DB regression failed");
  }
+ const browser=spawnSync(process.execPath,["scripts/verify-meeting-browser.mjs"],{stdio:"inherit",env:{PATH:e.PATH,HOME:e.HOME,TMPDIR:e.TMPDIR??"/tmp"},timeout:120000});
+ if(browser.status!==0)throw Error("Shared workspace browser verification failed");
  process.exit(0);
 }
 
