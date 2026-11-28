@@ -1,5 +1,6 @@
 import {loadAssignedRubric} from "@/modules/bosses/assigned-rubric.server";
-import {buildBossSnapshot} from "@/modules/bosses/configuration";
+import {getNapsterReadClient} from "@/integrations/napster/client.server";
+import {inspectAgent,buildBossSnapshot} from "@/modules/bosses/configuration";
 import "server-only";
 import {ActivationError,activationStep} from "@/modules/sessions/activation-error";
 import {stagingDeployment,stagingHandoffVerified,approvedRegistryMapping,STAGING_ORIGIN} from "@/modules/sessions/execution-policy";
@@ -61,6 +62,7 @@ export async function enableControlledAdmission(actor:string,input:unknown){
   const [invoked]=await tx.select({id:auditLogs.id}).from(auditLogs).where(and(eq(auditLogs.resourceId,closed.id),eq(auditLogs.resourceType,"session"),eq(auditLogs.action,"provider-tool-invoked"),eq(auditLogs.outcome,"success"))).limit(1);if(!invoked)throw new ActivationError("SMOKE_TOOL_EVIDENCE");smokeAccepted=true;
  }
  const assigned=await loadAssignedRubric(tx,b.rubricVersionId);buildBossSnapshot(b,assigned.rubric,g.meetingPolicy);
+ const provider=await getNapsterReadClient().getAgent(b.napsterAgentId);const verified=inspectAgent({...b,researchConfig:{enabled:(b.researchConfig as {enabled?:boolean}).enabled===true}},provider);if(verified.researchConfig.syncStatus!=="matched")throw new ActivationError("BOSS_MAPPING");
  const routing=await prepareStagingRouting(b.napsterAgentId);
  const supervisedTest=supervisedSchema.parse({binding:{configRevision:b.configRevision,agentId:b.napsterAgentId,rubricVersionId:b.rubricVersionId},mode:value.mode,clerkId:value.clerkId,bossId:value.bossId,riskRevision:SUPERVISED_RISK_REVISION,smokeAccepted,...(value.mode==="evaluation"&&value.authorizeFullEvaluation?{fullEvaluationAuthorized:true}:{})});
  await tx.update(appConfig).set({usagePolicy:{...g.usagePolicy as object,controlledTestEnabled:true,supervisedTest,liveExecution:{deployment,origin:STAGING_ORIGIN}},revision:g.revision+1,updatedAt:new Date()}).where(eq(appConfig.id,"global"));
