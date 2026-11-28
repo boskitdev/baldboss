@@ -4,7 +4,8 @@ import {stagingDeployment} from "@/modules/sessions/execution-policy";
 import {requireUser,requireSessionOwner} from "@/common/server/auth";
 import {reserveControlledSession} from "@/modules/sessions/admission.server";
 import {prepareControlledConnection,issueControlledConnection,confirmControlledReady,endControlledSession,recoverClosedHistory} from "@/modules/sessions/connection.server";
-import {resolveUserChange,undoDraftChange,freezePitch,freezeRevision,extendPitch,beginPitchCapture,offerPitchExtension,acknowledgePitchWarning} from "@/modules/sessions/lifecycle.server";
+import {readEndingState} from "@/modules/sessions/ending-state";
+import {resolveUserChange,openVerdictDecision,acceptVerdictChallenge,undoDraftChange,freezePitch,freezeRevision,extendPitch,beginPitchCapture,offerPitchExtension,acknowledgePitchWarning} from "@/modules/sessions/lifecycle.server";
 import {z} from "zod";
 import {after} from "next/server";
 import {reconcileSchedulerOperations} from "@/integrations/scheduler/accounting.server";
@@ -37,3 +38,13 @@ export async function meetingForegroundState(id:string){await assertStagingReque
 export async function reconcileInterruptedMeeting(id:string,connectionId:string){await assertStagingRequest();const s=await requireSessionOwner(z.uuid().parse(id));if(s.budgetPool!=="reserve"||s.providerConnectionId!==connectionId||!["pending","active","disconnected","ending"].includes(s.status))return {resolved:!!s.reconciledAt};const result=await endControlledSession(s.id,"sdk_destroyed",s.userId);return result;}
 
 export async function confirmPitchWarning(id:string,decisionId:string,observation:"matched_caption"|"adjacent_speech"|"bounded_fallback"){const u=await requireUser();await assertStagingRequest();const s=await requireSessionOwner(z.uuid().parse(id));const d=z.string().min(1).max(100).parse(decisionId);const o=z.enum(["matched_caption","adjacent_speech","bounded_fallback"]).parse(observation);const current=(s.contextState as {extensionDecision?:import("@/modules/sessions/compact-policy").ExtensionDecision}).extensionDecision;if(current?.id===d&&current.state==="awaiting")return {decision:current,rowVersion:s.rowVersion};const next=await acknowledgePitchWarning(u.id,s.id,s.rowVersion,"warning:"+d,d,o);return {decision:(next.contextState as {extensionDecision?:import("@/modules/sessions/compact-policy").ExtensionDecision}).extensionDecision??null,rowVersion:next.rowVersion};}
+
+export async function observeVerdictConclusion(id:string,endingId:string,observation:"adjacent_speech"|"bounded_fallback"){
+ const u=await requireUser();await assertStagingRequest();const s=await requireSessionOwner(z.uuid().parse(id)),e=readEndingState(s.contextState);
+ if(e?.id!==endingId||e.phase!=="conclusion")return;
+ await openVerdictDecision(u.id,s.id,s.rowVersion,"conclusion:"+crypto.randomUUID(),endingId,z.enum(["adjacent_speech","bounded_fallback"]).parse(observation));
+}
+export async function challengeVerdict(id:string,endingId:string,reason:string,criterionId:string,key:string){
+ const u=await requireUser();await assertStagingRequest();const s=await requireSessionOwner(z.uuid().parse(id));
+ await acceptVerdictChallenge(u.id,s.id,s.rowVersion,key,endingId,{source:"owner",reason,rubricItemIds:[criterionId]});
+}

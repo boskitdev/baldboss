@@ -15,7 +15,7 @@ export const toolRegistry={
  submit_assessment:assessmentSchema,
  propose_change:z.object({fieldKey:z.string().min(1).max(100),before:text.nullable(),after:text,rubricItemIds:ids}).strict(),
  resolve_change:z.object({contributionId:z.uuid(),decision:z.enum(["accepted","rejected"]),utterance:z.string().trim().min(1).max(500).optional()}).strict(),
- finalize_review:noArgs,focus_review_panel:z.object({rubricItemId:z.uuid()}).strict()
+ finalize_review:z.object({action:z.enum(["read","finish","challenge","resolve","reassess"]).optional(),utterance:z.string().trim().min(1).max(500).optional(),reason:z.string().trim().min(3).max(1000).optional(),rubricItemIds:ids.optional()}).strict(),focus_review_panel:z.object({rubricItemId:z.uuid()}).strict()
 } as const;
 export function parseTool(name:string,args:unknown){
  if(!Object.hasOwn(toolRegistry,name))throw Error("Unsupported tool");

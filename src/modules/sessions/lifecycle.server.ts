@@ -9,6 +9,7 @@ import {readEndingState,conclusionState,nextDecision,challengeAvailable,spentCha
 import {stageOptionalActionAllowed} from "@/config/stage-plan";
 import {planExtensionDecision,decisionWindow,type ExtensionDecision,type WarningObservation} from "./compact-policy";
 import type {VoiceDraftDecision} from "./voice-draft-policy";
+import {schedulerLedger} from "@/integrations/scheduler/accounting";
 import {activeLimit} from "./meeting-clock";
 import {isSmoke,supervisedAccess,supervisedSnapshotAllowed} from "./controlled-policy";
 import {stageBoundaryJob} from "@/integrations/scheduler/qstash";
@@ -209,6 +210,7 @@ export async function acceptVerdictChallenge(owner:string,id:string,version:numb
  const result=await withDatabase(db=>db.transaction(async tx=>{const s=await locked(tx,owner,id,version,key);idle(s,"verdict");const {p,e}=endingContext(s);
  if(e.id!==endingId||!challengeAvailable(p,e,Date.now(),activeLimit(s).getTime(),snapshot(s).reservationPolicy.finalizationReserveSeconds,snapshot(s).meetingPolicy.verdictSeconds))throw Error("Challenge unavailable within reserved time");
  if(v.source!=="owner"&&!p.allowVoiceDecision)throw Error("Voice decision disabled");
+ if(snapshot(s).providerMode==="napster"){const [g]=await tx.select({usage:appConfig.usagePolicy}).from(appConfig).where(eq(appConfig.id,"global"));const a=schedulerLedger(g?.usage).allocations[s.id];if(!a||a.closed||a.unused<24)throw Error("Insufficient protected scheduler allowance");}
  if(v.rubricItemIds.some(i=>!snapshot(s).rubric.items.some(r=>r.id===i)))throw Error("Foreign criterion");
  const [published]=await tx.select({id:evaluationReports.id}).from(evaluationReports).where(eq(evaluationReports.sessionId,id));if(published)throw Error("Report already published");
  const [final]=await tx.select().from(assessments).where(and(eq(assessments.sessionId,id),eq(assessments.phase,"final"))).orderBy(desc(assessments.revisionNo)).limit(1);if(!final?.finalizedAt)throw Error("Final assessment unavailable");
@@ -238,4 +240,10 @@ export async function finishChallengeRound(owner:string,id:string,version:number
  if(!next)throw Error("Ending reserve elapsed");
  return event(tx,s,key,persisted?"challenge_reassessment_completed":"challenge_resolved_without_revision",{processingState:"idle",processingDeadlineAt:null,stageDeadlineAt:new Date(next.deadline),contextState:{...s.contextState as object,ending:next,challengeReassessmentReason:null}},{challengeId:e.challenge.id,revisionNo:latest?.revisionNo??0});
  }));return protectStage(result,owner);
+}
+
+export async function markVerdictFinish(owner:string,id:string,version:number,key:string,endingId:string,voice:{source:"provider_observed"|"agent_interpreted";utterance:string}){
+ return withDatabase(db=>db.transaction(async tx=>{const s=await locked(tx,owner,id,version,key);idle(s,"verdict");withinStage(s);const {p,e}=endingContext(s);if(!p.allowVoiceDecision||e.phase!=="decision"||e.id!==endingId)throw Error("No current voice decision");
+ return event(tx,s,key,"verdict_voice_finished",{status:"ending",processingState:"finalizing",terminationReason:"verdict_voice_finished"},{source:voice.source,utterance:voice.utterance.slice(0,500)});
+ }));
 }
