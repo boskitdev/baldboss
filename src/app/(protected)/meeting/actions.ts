@@ -4,6 +4,7 @@ import {stagingDeployment} from "@/modules/sessions/execution-policy";
 import {requireUser,requireSessionOwner} from "@/common/server/auth";
 import {reserveControlledSession} from "@/modules/sessions/admission.server";
 import {prepareControlledConnection,issueControlledConnection,confirmControlledReady,endControlledSession,recoverClosedHistory} from "@/modules/sessions/connection.server";
+import {runtimeRubricSchema} from "@/modules/evaluation/engine";
 import {readEndingState} from "@/modules/sessions/ending-state";
 import {resolveUserChange,openVerdictDecision,acceptVerdictChallenge,undoDraftChange,freezePitch,freezeRevision,extendPitch,beginPitchCapture,offerPitchExtension,acknowledgePitchWarning} from "@/modules/sessions/lifecycle.server";
 import {z} from "zod";
@@ -44,7 +45,7 @@ export async function observeVerdictConclusion(id:string,endingId:string,observa
  if(e?.id!==endingId||e.phase!=="conclusion")return;
  await openVerdictDecision(u.id,s.id,s.rowVersion,"conclusion:"+crypto.randomUUID(),endingId,z.enum(["adjacent_speech","bounded_fallback"]).parse(observation));
 }
-export async function challengeVerdict(id:string,endingId:string,reason:string,criterionId:string,key:string){
+export async function challengeVerdict(id:string,endingId:string,key:string){
  const u=await requireUser();await assertStagingRequest();const s=await requireSessionOwner(z.uuid().parse(id));
- await acceptVerdictChallenge(u.id,s.id,s.rowVersion,key,endingId,{source:"owner",reason,rubricItemIds:[criterionId]});
+ await acceptVerdictChallenge(u.id,s.id,s.rowVersion,key,endingId,{source:"owner",reason:"The owner chose to challenge the verdict. Ask which criterion or assumption they disagree with and why.",rubricItemIds:runtimeRubricSchema.parse((s.configSnapshot as {rubric:unknown}).rubric).items.map(i=>i.id)});
 }
