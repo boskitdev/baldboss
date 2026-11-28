@@ -4,7 +4,7 @@ import {stagingDeployment} from "@/modules/sessions/execution-policy";
 import {requireUser,requireSessionOwner} from "@/common/server/auth";
 import {reserveControlledSession} from "@/modules/sessions/admission.server";
 import {prepareControlledConnection,issueControlledConnection,confirmControlledReady,endControlledSession,recoverClosedHistory} from "@/modules/sessions/connection.server";
-import {resolveUserChange,freezePitch,freezeRevision,extendPitch,beginPitchCapture,offerPitchExtension} from "@/modules/sessions/lifecycle.server";
+import {resolveUserChange,freezePitch,freezeRevision,extendPitch,beginPitchCapture,offerPitchExtension,acknowledgePitchWarning} from "@/modules/sessions/lifecycle.server";
 import {z} from "zod";
 import {after} from "next/server";
 import {reconcileSchedulerOperations} from "@/integrations/scheduler/accounting.server";
@@ -34,3 +34,5 @@ export async function finishSpokenPitch(id:string,version:number,key:string){con
 export async function meetingForegroundState(id:string){await assertStagingRequest();const s=await requireSessionOwner(z.uuid().parse(id));const limit=s.status==="pending"?((s.contextState as {meetingTiming?:{setupDeadlineAt?:string}}).meetingTiming?.setupDeadlineAt??s.expiresAt.toISOString()):((s.contextState as {meetingTiming?:{activeDeadlineAt?:string}}).meetingTiming?.activeDeadlineAt??s.expiresAt.toISOString());return {valid:["pending","active"].includes(s.status)&&Date.parse(limit)>Date.now()&&!s.reconciledAt,status:s.status};}
 
 export async function reconcileInterruptedMeeting(id:string,connectionId:string){await assertStagingRequest();const s=await requireSessionOwner(z.uuid().parse(id));if(s.budgetPool!=="reserve"||s.providerConnectionId!==connectionId||!["pending","active","disconnected","ending"].includes(s.status))return {resolved:!!s.reconciledAt};const result=await endControlledSession(s.id,"sdk_destroyed",s.userId);return result;}
+
+export async function confirmPitchWarning(id:string,decisionId:string,observation:"matched_caption"|"bounded_fallback"){const u=await requireUser();await assertStagingRequest();const s=await requireSessionOwner(z.uuid().parse(id));const d=z.string().min(1).max(100).parse(decisionId);const o=z.enum(["matched_caption","bounded_fallback"]).parse(observation);const next=await acknowledgePitchWarning(u.id,s.id,s.rowVersion,"warning:"+d,d,o);return {decision:(next.contextState as {extensionDecision?:import("@/modules/sessions/compact-policy").ExtensionDecision}).extensionDecision??null,rowVersion:next.rowVersion};}
