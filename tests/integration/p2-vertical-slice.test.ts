@@ -19,6 +19,8 @@ import {endControlledSession} from "../../src/modules/sessions/connection.server
 import {finalizeReport} from "../../src/modules/reports/report.server";
 import {loadPublishedBoss,loadPublishedBossCatalog} from "../../src/modules/bosses/catalog.server";
 import {getPinnedAgentId,getPinnedBossName} from "../../src/modules/bosses/configuration";
+import {defaultStagePlan} from "../../src/config/stage-plan";
+import {effectiveBossPreview} from "../../src/modules/admin/effective-boss.server";
 import {runtimeRubricSchema} from "../../src/modules/evaluation/engine";
 const isolated=process.env.VERCEL_ENV==="preview"&&process.env.BALDBOSS_PREVIEW_ISOLATED==="1"&&process.env.BALDBOSS_RUN_DB_TESTS==="1"&&!!process.env.DATABASE_URL;
 const policy={minimumStartSeconds:60,finalizationReserveSeconds:15,reserveSeconds:180,costMicrousdPerSecond:1000,billingGranularitySeconds:1,maxConcurrent:3};
@@ -34,15 +36,16 @@ it.skipIf(!isolated)("isolated real Neon studio -> reservation -> pitch -> asses
  const rubric={slug,name:"Synthetic rubric",description:"Fixture only",evaluationInstructions:"Evaluate",improvementStrategy:{method:"prioritize-high-weight-weaknesses",maxPriorityImprovements:1},verdictRules:{coverageRequiredBps:10000,unknownPolicy:"withhold-total",notApplicablePolicy:"withhold-total",bands:[{min:0,max:49.99,code:"weak"},{min:50,max:100,code:"strong"}]},reportConfig:{compareSameCriteriaOnly:true,includeCoverage:true,includeSources:true,includeContributions:true},items:[{criterionVersionId:c.versionId,weightBps:3000},{criterionVersionId:c2.versionId,weightBps:7000}]};
  await expect(saveRubric(admin.id,{...rubric,items:[{criterionVersionId:c.versionId,weightBps:9999}]})).rejects.toThrow();
  const r=await saveRubric(admin.id,rubric);await publishRubric(admin.id,r.id,r.versionId);
- const bossInput={slug,displayName:"Synthetic Boss",description:"Isolated fake provider only",specialization:"Test",napsterAgentId:"fixture-agent-"+tag,avatarRef:null,personaInstructions:"Fixture persona v1",rubricVersionId:r.versionId,researchConfig:{enabled:false},meetingPolicyOverride:{pitchSeconds:40,improvementSeconds:75,verdictSeconds:15}};
- const b=await saveBoss(admin.id,bossInput);expect(b.status).toBe("draft");
+ const configuredPlan=defaultStagePlan();configuredPlan.stages.pitch.behavior="Listen to the fixture request before responding.";configuredPlan.stages.pitch.focus="selected";configuredPlan.stages.pitch.criterionVersionIds=[c.versionId];
+ const bossInput={slug,displayName:"Synthetic Boss",description:"Isolated fake provider only",specialization:"Test",napsterAgentId:"fixture-agent-"+tag,avatarRef:null,personaInstructions:"Fixture persona v1",rubricVersionId:r.versionId,researchConfig:{enabled:false},meetingPolicyOverride:{pitchSeconds:40,improvementSeconds:75,verdictSeconds:15,stagePlan:configuredPlan}};
+ const b=await saveBoss(admin.id,bossInput);expect(b.status).toBe("draft");const preview=await effectiveBossPreview(b.id);expect(preview.snapshot.stagePlan).toEqual(configuredPlan);expect(preview.profile.stageGuidance.join(" ")).toContain(configuredPlan.stages.pitch.behavior);expect(preview.snapshot.rubric.id).toBe(r.versionId);
  // Exercise the real application publication service with an isolated, mocked provider boundary.
  await expect(changeBossStatus(owner.id,b.id,"publish")).rejects.toThrow("Administrator required");
  await changeBossStatus(admin.id,b.id,"publish");await changeBossStatus(admin.id,b.id,"default");
  expect((await loadPublishedBossCatalog()).defaultBoss?.id).toBe(b.id);expect((await loadPublishedBoss(b.id))?.napsterAgentId).toBe(bossInput.napsterAgentId);
  const input={bossId:b.id,admissionKey:tag,brief:"Synthetic idea"};
  await expect(admitSession(owner.id,input)).rejects.toThrow("Live admission disabled");
- const [a,duplicate]=await Promise.all([reserveIsolatedFixture(owner.id,input,policy),reserveIsolatedFixture(owner.id,input,policy)]);expect(a.id).toBe(duplicate.id);
+ const [a,duplicate]=await Promise.all([reserveIsolatedFixture(owner.id,input,policy),reserveIsolatedFixture(owner.id,input,policy)]);expect(a.id).toBe(duplicate.id);expect((a.configSnapshot as {stagePlan:unknown}).stagePlan).toEqual(preview.snapshot.stagePlan);
  await expect(reserveIsolatedFixture(owner.id,{...input,admissionKey:randomUUID()},policy)).rejects.toThrow("Unfinished session");
  let s=await activateIsolatedFixture(owner.id,a.id);
  await expect(freezePitch(other.id,s.id,s.rowVersion,"cross-owner",{summary:"forged",fields:{}})).rejects.toThrow();
@@ -87,11 +90,12 @@ it.skipIf(!isolated)("isolated real Neon studio -> reservation -> pitch -> asses
  expect((await loadPublishedBossCatalog()).defaultBoss?.id).toBe(alt.id);expect((await loadPublishedBoss(b.id))?.id).toBe(b.id);expect((await loadPublishedBossCatalog()).defaultBoss?.id).toBe(alt.id);
  await expect(changeBossStatus(admin.id,alt.id,"archive")).rejects.toThrow("Select another default");
  await saveBoss(admin.id,{...alternative,displayName:"Alternative Operations Director"},alt.id);expect((await loadPublishedBossCatalog()).defaultBoss?.displayName).toBe("Alternative Operations Director");
+ const updatedPlan=defaultStagePlan();updatedPlan.stages.pitch.behavior="Changed fixture conversation guidance.";await saveBoss(admin.id,{...alternative,displayName:"Alternative Operations Director",meetingPolicyOverride:{...alternative.meetingPolicyOverride,stagePlan:updatedPlan}},alt.id);expect((await effectiveBossPreview(alt.id)).profile.stageGuidance.join(" ")).toContain(updatedPlan.stages.pitch.behavior);
  const second=await reserveIsolatedFixture(other.id,{bossId:alt.id,admissionKey:randomUUID()},policy);expect(runtimeRubricSchema.parse((second.configSnapshot as {rubric:unknown}).rubric).items.map(i=>i.weightBps)).toEqual([7000,3000]);expect((second.configSnapshot as {boss:{persona:string}}).boss.persona).toBe("Fixture persona v2");
  expect(getPinnedAgentId(second.configSnapshot)).toBe(alternative.napsterAgentId);expect(getPinnedBossName(second.configSnapshot)).toBe("Alternative Operations Director");expect(second.configSnapshot).toMatchObject({boss:{avatarRef:"fixture-companion-"+alternative.napsterAgentId,voiceId:"fixture-voice-"+alternative.napsterAgentId},meetingPolicy:{pitchSeconds:90,improvementSeconds:55,verdictSeconds:25}});
  await expect(saveBoss(admin.id,{...alternative,displayName:"Must not edit active agent"},alt.id)).rejects.toThrow("unfinished sessions");
  const [old]=await db.select().from(evaluationReports).where(eq(evaluationReports.id,report.id));expect(old.snapshot).toEqual(report.snapshot);
- const [oldSession]=await db.select().from(sessions).where(eq(sessions.id,s.id));expect(runtimeRubricSchema.parse((oldSession.configSnapshot as {rubric:unknown}).rubric).items.map(i=>i.weightBps)).toEqual([3000,7000]);expect(getPinnedAgentId(oldSession.configSnapshot)).toBe(bossInput.napsterAgentId);expect(getPinnedBossName(oldSession.configSnapshot)).toBe("Synthetic Boss");expect(oldSession.configSnapshot).toMatchObject({meetingPolicy:{pitchSeconds:40,improvementSeconds:75,verdictSeconds:15}});
+ const [oldSession]=await db.select().from(sessions).where(eq(sessions.id,s.id));expect(runtimeRubricSchema.parse((oldSession.configSnapshot as {rubric:unknown}).rubric).items.map(i=>i.weightBps)).toEqual([3000,7000]);expect(getPinnedAgentId(oldSession.configSnapshot)).toBe(bossInput.napsterAgentId);expect(getPinnedBossName(oldSession.configSnapshot)).toBe("Synthetic Boss");expect(oldSession.configSnapshot).toMatchObject({meetingPolicy:{pitchSeconds:40,improvementSeconds:75,verdictSeconds:15},stagePlan:configuredPlan});expect(second.configSnapshot).toMatchObject({stagePlan:updatedPlan});
  const secondActive=await activateIsolatedFixture(other.id,second.id);await markEnding(other.id,second.id,secondActive.rowVersion,"end");await settleIsolatedFixture(other.id,second.id,{seconds:0,cost:0n,closureConfirmed:true});
  // P3 actual database authorization, quota mutation, sharing and controlled deadline (no provider traffic).
  expect(await ownerReport(other.id,s.id)).toBeNull();

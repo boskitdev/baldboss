@@ -5,6 +5,7 @@ import {toolRegistry,flatTransition} from "../src/integrations/napster/tool-cont
 import {normalizeProviderArguments} from "../src/integrations/napster/tool-auth";
 import {getNapsterReadClient} from "../src/integrations/napster/client.server";
 import {verifyClearProviderInventory} from "../src/integrations/napster/inventory";
+import {defaultStagePlan} from "../src/config/stage-plan";
 import {saveBoss,synchronizeBoss} from "../src/modules/admin/studio.server";
 import {recoverClosedHistory} from "../src/modules/sessions/connection.server";
 import {reconcileSchedulerOperations} from "../src/integrations/scheduler/accounting.server";
@@ -37,6 +38,13 @@ async function run(){
   await saveBoss(actor.id,{slug:b.slug,displayName:b.displayName,description:b.description,specialization:b.specialization,napsterAgentId:b.napsterAgentId,avatarRef:b.avatarRef,personaInstructions:nextPersona,rubricVersionId:b.rubricVersionId,researchConfig:{enabled:(b.researchConfig as {enabled?:boolean}).enabled===true},meetingPolicyOverride:{...b.meetingPolicyOverride as object,allowVoiceDraftChanges:true}},b.id);
  }
  let [bossReadback]=await db.select().from(bosses).where(eq(bosses.id,b.id));
+ // One-time migration of the exact existing approved revision. Never overwrite later edits.
+ if(bossReadback?.configRevision===9&&bossReadback.personaInstructions===nextPersona&&!(bossReadback.meetingPolicyOverride as {stagePlan?:unknown}).stagePlan&&bossReadback.status==="draft"){
+  const stagePlan=defaultStagePlan();
+  await saveBoss(actor.id,{slug:bossReadback.slug,displayName:bossReadback.displayName,description:bossReadback.description,specialization:bossReadback.specialization,napsterAgentId:bossReadback.napsterAgentId,avatarRef:bossReadback.avatarRef,personaInstructions:bossReadback.personaInstructions,rubricVersionId:bossReadback.rubricVersionId,researchConfig:{enabled:(bossReadback.researchConfig as {enabled?:boolean}).enabled===true},meetingPolicyOverride:{...bossReadback.meetingPolicyOverride as object,stagePlan}},bossReadback.id);
+  [bossReadback]=await db.select().from(bosses).where(eq(bosses.id,b.id));
+ }
+ console.log("BALDBOSS_STUDIO_STAGE_PLAN "+JSON.stringify({revision:bossReadback?.configRevision,stored:!!(bossReadback?.meetingPolicyOverride as {stagePlan?:unknown}|undefined)?.stagePlan}));
  if(bossReadback?.personaInstructions===nextPersona&&(bossReadback.researchConfig as {syncStatus?:string}).syncStatus!=="matched"){
   await synchronizeBoss(actor.id,b.id);
   [bossReadback]=await db.select().from(bosses).where(eq(bosses.id,b.id));
