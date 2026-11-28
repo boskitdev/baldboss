@@ -10,6 +10,7 @@ import {isSmoke,supervisedAccess,supervisedSnapshotAllowed} from "./controlled-p
 import {stageBoundaryJob} from "@/integrations/scheduler/qstash";
 import {publishAccounted,recoverStagePublication} from "@/integrations/scheduler/accounting.server";
 import {normalizeResearch} from "@/integrations/napster/contracts";
+import {researchCheckpoint,finalizeResearchCheckpoint} from "./research-checkpoint";
 type Db=Parameters<Parameters<typeof withDatabase>[0]>[0];type Tx=Parameters<Parameters<Db["transaction"]>[0]>[0];type Session=typeof sessions.$inferSelect;
 const keySchema=z.string().min(1).max(128);
 const policySchema=z.object({pitchSeconds:z.number().int().positive(),improvementSeconds:z.number().int().positive(),verdictSeconds:z.number().int().positive(),assessmentHardTimeoutSeconds:z.number().int().positive(),pitchExtensionSeconds:z.number().int().positive(),pitchMaxExtensions:z.number().int().min(0).max(3),pitchWarningSeconds:z.number().int().positive().default(10)});
@@ -51,7 +52,7 @@ export async function freezePitch(owner:string,id:string,version:number,key:stri
  const result=await withDatabase(db=>db.transaction(async tx=>{const s=await locked(tx,owner,id,version,key);if(isSmoke(s.configSnapshot))throw Error("Smoke test does not start evaluation");const capture=s.currentStage==="pitch"&&s.processingState==="initial_assessment"&&(s.contextState as {pitchCapturePending?:boolean}).pitchCapturePending===true;if(!capture)idle(s,"pitch");else if(!s.processingDeadlineAt||s.processingDeadlineAt<=new Date()||!watchdogFallback&&Date.parse((s.contextState as {pitchCaptureDeadlineAt?:string}).pitchCaptureDeadlineAt??s.processingDeadlineAt.toISOString())<=Date.now())throw Error("Proposal capture expired");
  const evidence=await tx.select({id:researchFindings.id}).from(researchFindings).where(eq(researchFindings.sessionId,id));
  await tx.insert(proposalRevisions).values({sessionId:id,revisionNo:0,kind:"original",content,summary:content.summary,frozenAt:new Date(),timelineCutoff:s.nextTimelineSequence-1n});
- return event(tx,s,key,capture?"proposal_frozen":"processing_started",{processingState:"initial_assessment",processingDeadlineAt:capture?s.processingDeadlineAt:deadline(s,snapshot(s).meetingPolicy.assessmentHardTimeoutSeconds),contextState:{...s.contextState as object,pitchCapturePending:false,extensionDecision:null,assessmentEvidenceIds:evidence.map(e=>e.id)}},{source:capture?"captured_proposal":"confirmed_or_deadline_candidate"});
+ return event(tx,s,key,capture?"proposal_frozen":"processing_started",{processingState:"initial_assessment",processingDeadlineAt:capture?s.processingDeadlineAt:deadline(s,snapshot(s).meetingPolicy.assessmentHardTimeoutSeconds),contextState:{...s.contextState as object,pitchCapturePending:false,extensionDecision:null,researchCheckpoint:finalizeResearchCheckpoint((s.contextState as {researchCheckpoint?:unknown}).researchCheckpoint,evidence.length),assessmentEvidenceIds:evidence.map(e=>e.id)}},{source:capture?"captured_proposal":"confirmed_or_deadline_candidate"});
  }));
  return protectStage(result,owner);
 }
@@ -94,10 +95,10 @@ export async function freezeRevision(owner:string,id:string,version:number,key:s
 }
 export async function recordResearch(owner:string,id:string,version:number,key:string,input:unknown){
  const v=normalizeResearch(input);
- return withDatabase(db=>db.transaction(async tx=>{const s=await locked(tx,owner,id,version,key);if(s.processingState!=="idle"||s.currentStage==="verdict")throw Error("Research not allowed");withinStage(s);
+ return withDatabase(db=>db.transaction(async tx=>{const s=await locked(tx,owner,id,version,key);const capture=s.currentStage==="pitch"&&s.processingState==="initial_assessment"&&(s.contextState as {pitchCapturePending?:boolean}).pitchCapturePending===true;if(s.currentStage==="verdict"||s.processingState!=="idle"&&!capture)throw Error("Research not allowed");if(capture){const cutoff=Date.parse((s.contextState as {pitchCaptureDeadlineAt?:string}).pitchCaptureDeadlineAt??"");if(!Number.isFinite(cutoff)||cutoff<=Date.now())throw Error("Research cutoff elapsed");}else withinStage(s);
  const related=[...new Set(v.rubricItemIds??[])];if(related.some(item=>!snapshot(s).rubric.items.some(i=>i.id===item)))throw Error("Unknown evidence criterion");
  const [r]=await tx.insert(researchFindings).values({sessionId:id,stage:s.currentStage,relatedRubricItemIds:related,claim:v.claim,summary:v.summary,sourceUrl:v.sourceUrl,sourceTitle:v.sourceTitle,retrievedAt:v.retrievedAt?new Date(v.retrievedAt):null,providerReference:v.providerReference,verificationStatus:v.verificationStatus,idempotencyKey:key}).returning();
- return event(tx,s,key,"research_completed",{}, {findingId:r.id});
+ const checkpoint=researchCheckpoint((s.contextState as {researchCheckpoint?:unknown}).researchCheckpoint);return event(tx,s,key,"research_completed",{contextState:{...s.contextState as object,researchCheckpoint:{...checkpoint,state:v.sourceUrl?"source_reported":"finding_without_source",criterionIds:related,updatedAt:new Date().toISOString()}}}, {findingId:r.id});
  }));
 }
 // This internal function requires a trusted, already verified origin stage and connection binding. No HTTP tool endpoint exposes it.
@@ -127,7 +128,7 @@ export async function updateContext(owner:string,id:string,version:number,key:st
  const rubric=snapshot(s).rubric,known=rubric.items.flatMap(i=>z.array(z.object({key:z.string()})).parse(i.requiredContext).map(c=>i.id+":"+c.key));if(!known.includes(fieldKey))throw Error("Unknown context field");
  const context=z.object({collected:z.record(z.string(),z.string()).optional(),contextStatuses:z.record(z.string(),z.object({state:z.enum(["missing","collected","researching","unknown","not_applicable"]),note:z.string()})).optional()}).passthrough().parse(s.contextState);
  const collected={...context.collected};if(contextStatus==="collected")collected[fieldKey]=valid;else delete collected[fieldKey];
- return event(tx,s,key,"context_updated",{contextState:{...context,collected,contextStatuses:{...context.contextStatuses,[fieldKey]:{state:contextStatus,note:valid}}}},{fieldKey,state:contextStatus});
+ const checkpoint=researchCheckpoint((s.contextState as {researchCheckpoint?:unknown}).researchCheckpoint);const researchUpdate=contextStatus==="researching"?{researchCheckpoint:{...checkpoint,state:"requested",query:valid.slice(0,500),criterionIds:[fieldKey.split(":")[0]],updatedAt:new Date().toISOString()}}:{};return event(tx,s,key,"context_updated",{contextState:{...context,...researchUpdate,collected,contextStatuses:{...context.contextStatuses,[fieldKey]:{state:contextStatus,note:valid}}}},{fieldKey,state:contextStatus});
  }));
 }
 // User-only extension inside an already reserved absolute deadline. No extra spend authorization.
@@ -156,7 +157,7 @@ export async function extendPitch(owner:string,id:string,version:number,key:stri
  export async function storePitchCandidate(owner:string,id:string,version:number,key:string,input:unknown){
   const candidate=proposalSchema.parse(input);
   return withDatabase(db=>db.transaction(async tx=>{const s=await locked(tx,owner,id,version,key);idle(s,"pitch");withinStage(s);
-   return event(tx,s,key,"proposal_candidate_received",{contextState:{...s.contextState as object,pitchCandidate:candidate}},{candidateSource:"provider_summary"});
+   return event(tx,s,key,"proposal_candidate_received",{contextState:{...s.contextState as object,pitchCandidate:candidate,researchCheckpoint:researchCheckpoint((s.contextState as {researchCheckpoint?:unknown}).researchCheckpoint,!!(s.configSnapshot as {boss?:{research?:{enabled?:boolean}}}).boss?.research?.enabled)}},{candidateSource:"provider_summary"});
   }));
  }
 
