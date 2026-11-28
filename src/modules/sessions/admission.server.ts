@@ -7,6 +7,7 @@ import {buildBossSnapshot} from "@/modules/bosses/configuration";
 import {loadAssignedRubric} from "@/modules/bosses/assigned-rubric.server";
 import {calculateReservation,reservationPolicy,settlementDeltas,unfinishedStatuses,type ReservationPolicy} from "./admission";
 import {controlledReady,readSupervised,authorizedRegistryRevision,activeReservation,reserveBudgetAvailable,SUPERVISED_RISK_REVISION} from "./controlled-policy";
+import {assertDurationCompatible} from "./duration-policy";
 import {newClock,setupTiming} from "./meeting-clock";
 import {schedulerLedger,reserveScheduler} from "@/integrations/scheduler/accounting";
 import {schedulerCeiling} from "@/integrations/scheduler/accounting.server";
@@ -31,6 +32,8 @@ async function reserve(ownerId:string,input:unknown,policy:ReservationPolicy|nul
  if(!fixture&&!controlled)throw Error("Provider deadline and rate-limit readiness unresolved");
  if(controlled&&(!authorizedRegistryRevision(g.usagePolicy,b)||(b.researchConfig as {syncStatus?:string}).syncStatus!=="matched"))throw Error("Provider configuration not verified");
  const {rubric}=await loadAssignedRubric(tx,b.rubricVersionId);
+ const baseSnapshot=buildBossSnapshot(b,rubric,g.meetingPolicy);
+ const duration=supervised?.mode==="evaluation"?assertDurationCompatible(baseSnapshot.meetingPolicy,actualPolicy):null;
  const [n]=await tx.select({value:count()}).from(sessions).where(inArray(sessions.status,[...unfinishedStatuses]));
  const {seconds,cost:activeCost}=calculateReservation({available:u.grantedSeconds-u.chargedSeconds-u.reservedSeconds,budget:controlled?reserveBudgetAvailable(g.reserveBudgetMicrousd,g.reserveChargedMicrousd,g.reserveReservedMicrousd):g.publicBudgetMicrousd-g.publicChargedMicrousd-g.publicReservedMicrousd,unfinished:n.value,policy:actualPolicy});
  const now=new Date(),clock=supervised?newClock(seconds):null;
@@ -38,9 +41,8 @@ async function reserve(ownerId:string,input:unknown,policy:ReservationPolicy|nul
  const cost=clock?BigInt(Math.ceil(outerSeconds/actualPolicy.billingGranularitySeconds)*actualPolicy.billingGranularitySeconds)*BigInt(actualPolicy.costMicrousdPerSecond):activeCost;
  if(clock&&cost>reserveBudgetAvailable(g.reserveBudgetMicrousd,g.reserveChargedMicrousd,g.reserveReservedMicrousd))throw Error("Insufficient outer financial reserve");
  const expiresAt=new Date(now.getTime()+outerSeconds*1000);
- const baseSnapshot=buildBossSnapshot(b,rubric,g.meetingPolicy);
  const pinnedUsage={...g.usagePolicy as Record<string,unknown>};delete pinnedUsage.schedulerAccounting;delete pinnedUsage.supervisedTest;delete pinnedUsage.liveExecution;delete pinnedUsage.stagingHandoff;
- const snapshot={...baseSnapshot,meetingPolicy:supervised?.mode==="smoke"?{...baseSnapshot.meetingPolicy,pitchMaxExtensions:0}:baseSnapshot.meetingPolicy,usagePolicy:pinnedUsage,reservationPolicy:actualPolicy,providerMode:fixture?"isolated-test":"napster",...(supervised?{supervisedMode:supervised.mode,supervisedRiskRevision:SUPERVISED_RISK_REVISION,meetingClock:clock}:{})};
+ const snapshot={...baseSnapshot,meetingPolicy:supervised?.mode==="smoke"?{...baseSnapshot.meetingPolicy,pitchMaxExtensions:0}:baseSnapshot.meetingPolicy,usagePolicy:pinnedUsage,reservationPolicy:actualPolicy,...(duration?{effectiveDuration:duration}:{}),providerMode:fixture?"isolated-test":"napster",...(supervised?{supervisedMode:supervised.mode,supervisedRiskRevision:SUPERVISED_RISK_REVISION,meetingClock:clock}:{})};
  const [s]=await tx.insert(sessions).values({userId:ownerId,bossId:b.id,rubricVersionId:rubric.id,admissionKey:v.admissionKey,initialBrief:v.brief??null,configSnapshot:snapshot,reservedSeconds:seconds,reservedCostMicrousd:cost,budgetPool:controlled?"reserve":"public",expiresAt,...(clock?{contextState:{meetingTiming:setupTiming(now,clock)}}:{})}).returning();
  await tx.insert(usageLedger).values({userId:ownerId,sessionId:s.id,entryType:"reserve",reservedDeltaSeconds:seconds,reservedDeltaMicrousd:cost,budgetPool:controlled?"reserve":"public",idempotencyKey:"reserve:"+s.id,reasonCode:"admission",reason:"Session reservation"});
  await tx.update(users).set({reservedSeconds:sql`${users.reservedSeconds}+${seconds}`,updatedAt:now}).where(eq(users.id,ownerId));

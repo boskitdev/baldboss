@@ -5,7 +5,7 @@ const text=z.string().trim().min(1).max(3000);
 const stageSchema=z.object({displayName:z.string().trim().min(1).max(80),intent:text,behavior:text,collection:text,research:text,expectedOutput:text,turnTaking:text,missingInformation:text,recovery:text,transition:text,focus:z.enum(["all","missing","priority","selected"]),criterionVersionIds:z.array(z.uuid()).max(100),optionalActions:z.array(z.enum(["update_context","record_evidence","request_stage_extension","propose_change","resolve_change","focus_review_panel"])).max(6)}).strict().refine(v=>new Set(v.criterionVersionIds).size===v.criterionVersionIds.length&&new Set(v.optionalActions).size===v.optionalActions.length,"Duplicate selection");
 export const stagePlanSchema=z.object({version:z.literal(1),stages:z.object({pitch:stageSchema,initial_assessment:stageSchema,improvement:stageSchema,final_assessment:stageSchema,verdict:stageSchema}).strict()}).strict();
 export type StagePlan=z.infer<typeof stagePlanSchema>;
-export const optionalActions:Record<StageKey,readonly string[]>={pitch:["update_context","record_evidence","request_stage_extension","focus_review_panel"],initial_assessment:["record_evidence"],improvement:["update_context","record_evidence","propose_change","resolve_change","focus_review_panel"],final_assessment:[],verdict:["focus_review_panel"]};
+export const optionalActions:Record<StageKey,readonly string[]>={pitch:["update_context","record_evidence","request_stage_extension","focus_review_panel"],initial_assessment:[],improvement:["update_context","record_evidence","propose_change","resolve_change","focus_review_panel"],final_assessment:[],verdict:["focus_review_panel"]};
 export const platformActions:Record<StageKey,readonly string[]>={pitch:["get_session_state","get_evaluation_rubric","request_stage_transition"],initial_assessment:["get_session_state","get_evaluation_rubric","request_stage_transition (capture only)","submit_assessment"],improvement:["get_session_state","get_evaluation_rubric","request_stage_transition"],final_assessment:["get_session_state","get_evaluation_rubric","submit_assessment"],verdict:["get_session_state","get_evaluation_rubric","finalize_review"]};
 // Inherited generic defaults; persisted Boss overrides are authoritative for future meetings.
 export function defaultStagePlan():StagePlan{
@@ -18,15 +18,29 @@ export function defaultStagePlan():StagePlan{
  verdict:{...common,displayName:"The Verdict",intent:"Explain the meaning of the official evaluation and useful next steps.",behavior:"Explain results naturally in the configured persona; do not read raw scores or enum codes aloud.",expectedOutput:"Understandable conclusion based on the official report.",transition:"User ends or the protected verdict boundary arrives.",focus:"all",optionalActions:optionalActions.verdict}
  }});
 }
-export function resolveStagePlan(value:unknown,items:{criterionVersionId:string}[]):StagePlan{
- const p=value===undefined?defaultStagePlan():stagePlanSchema.parse(value);
+// v1 saved before the freeze-boundary correction advertised research during initial scoring.
+// Normalize that single historical inconsistency on read, never accept it in a new write.
+export function normalizeLegacyStagePlan(p:StagePlan):StagePlan{
+ return {...p,stages:{...p.stages,initial_assessment:{...p.stages.initial_assessment,optionalActions:p.stages.initial_assessment.optionalActions.filter(a=>a!=="record_evidence")}}};
+}
+export function resolveStagePlan(value:unknown,items:{criterionVersionId:string}[],historical=false):StagePlan{
+ const parsed=value===undefined?defaultStagePlan():stagePlanSchema.parse(value);
+ const p=historical?normalizeLegacyStagePlan(parsed):parsed;
  for(const key of stageKeys){const s=p.stages[key];if(s.optionalActions.some(a=>!optionalActions[key].includes(a)))throw Error("Action unavailable in "+key);
  if(s.criterionVersionIds.some(id=>!items.some(i=>i.criterionVersionId===id)))throw Error("Stage focus references an unassigned criterion");
  if((key==="initial_assessment"||key==="final_assessment")&&(s.focus!=="all"||s.criterionVersionIds.length))throw Error("Official assessments must cover the full pinned rubric");
  if(s.focus==="selected"&&!s.criterionVersionIds.length)throw Error("Select at least one criterion");if(s.focus!=="selected"&&s.criterionVersionIds.length)throw Error("Criterion selection requires selected focus");}
  return p;
 }
-export function stageKey(stage:string,processing:string):StageKey{return processing==="initial_assessment"||processing==="final_assessment"?processing:stage==="improvement"||stage==="verdict"?stage:"pitch";}
-export function pinnedStagePlan(snapshot:unknown){return stagePlanSchema.safeParse((snapshot as {stagePlan?:unknown})?.stagePlan).data??defaultStagePlan();}
+export function stageKey(stage:string,processing:string,capture=false):StageKey{return capture&&stage==="pitch"?"pitch":processing==="initial_assessment"||processing==="final_assessment"?processing:stage==="improvement"||stage==="verdict"?stage:"pitch";}
+export function pinnedStagePlan(snapshot:unknown){return normalizeLegacyStagePlan(stagePlanSchema.safeParse((snapshot as {stagePlan?:unknown})?.stagePlan).data??defaultStagePlan());}
 export function stageInstruction(plan:StagePlan,key:StageKey){const s=plan.stages[key];return "Configured stage "+s.displayName+": "+JSON.stringify({intent:s.intent,behavior:s.behavior,collection:s.collection,research:s.research,expectedOutput:s.expectedOutput,turnTaking:s.turnTaking,missingInformation:s.missingInformation,recovery:s.recovery,transition:s.transition,focus:s.focus,criterionVersionIds:s.criterionVersionIds,allowedActions:[...platformActions[key],...s.optionalActions]});}
-export function stageOptionalActionAllowed(snapshot:unknown,stage:string,processing:string,action:string){const p=stagePlanSchema.safeParse((snapshot as {stagePlan?:unknown})?.stagePlan);if(!p.success)return true;const key=stageKey(stage,processing);if(!Object.values(optionalActions).some(a=>a.includes(action)))return true;return (p.data.stages[key].optionalActions as string[]).includes(action);}
+export function stageOptionalActionAllowed(snapshot:unknown,stage:string,processing:string,action:string,capture=false){
+ const raw=(snapshot as {stagePlan?:unknown})?.stagePlan;
+ // Pre-stage-plan snapshots use explicit historical defaults; malformed new snapshots fail closed.
+ const parsed=raw===undefined?{success:true as const,data:defaultStagePlan()}:stagePlanSchema.safeParse(raw);
+ if(!parsed.success)return false;
+ const key=stageKey(stage,processing,capture),p=normalizeLegacyStagePlan(parsed.data);
+ if(capture&&stage==="pitch")return ["get_session_state","get_evaluation_rubric","request_stage_transition"].includes(action)||action==="record_evidence"&&p.stages.pitch.optionalActions.includes("record_evidence");
+ return platformActions[key].some(a=>a===action||a.startsWith(action+" ("))||(p.stages[key].optionalActions as string[]).includes(action)&&optionalActions[key].includes(action);
+}

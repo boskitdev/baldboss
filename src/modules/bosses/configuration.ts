@@ -13,7 +13,7 @@ export function inspectAgent(boss:{napsterAgentId:string;avatarRef:string|null;p
 export function buildBossSnapshot(b:BossConfiguration,rubric:unknown,globalMeeting:unknown){
  const pinned=runtimeRubricSchema.parse(rubric);if(pinned.id!==b.rubricVersionId)throw Error("Assigned rubric mismatch");
  const research=z.object({enabled:z.boolean(),providerVoiceId:z.string().nullable().optional()}).passthrough().parse(b.researchConfig);
- const {stagePlan:configuredStages,...meetingPolicy}=resolveMeetingPolicy(globalMeeting,b.meetingPolicyOverride);const stagePlan=resolveStagePlan(configuredStages,pinned.items);
+ const {stagePlan:configuredStages,...meetingPolicy}=resolveMeetingPolicy(globalMeeting,b.meetingPolicyOverride);const stagePlan=resolveStagePlan(configuredStages,pinned.items,true);
  return {stagePlan,boss:{id:z.uuid().parse(b.id),name:z.string().min(1).parse(b.displayName),configRevision:z.number().int().positive().parse(b.configRevision),agentId:providerId.parse(b.napsterAgentId),avatarRef:b.avatarRef,voiceId:research.providerVoiceId??null,persona:z.string().min(1).parse(b.personaInstructions),research},rubric:pinned,meetingPolicy};
 }
 export function getPinnedAgentId(snapshot:unknown){return z.object({boss:z.object({agentId:providerId})}).parse(snapshot).boss.agentId;}
