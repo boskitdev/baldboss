@@ -1,3 +1,7 @@
 @import "tailwindcss";
 :root { color-scheme: dark; }
 body { background: #141414; color: #f4f4f5; font-family: Arial, Helvetica, sans-serif; }
+
+/* Shared interaction affordances, including native controls outside the UI primitives. */
+button:not(:disabled), select:not(:disabled), summary, a[href], [role="button"]:not([aria-disabled="true"]), [role="menuitem"]:not([aria-disabled="true"]), [role="combobox"]:not([aria-disabled="true"]), [role="option"]:not([aria-disabled="true"]), input:is([type="button"],[type="submit"],[type="reset"],[type="checkbox"],[type="radio"]):not(:disabled) { cursor: pointer; }
+button:disabled, select:disabled, input:is([type="button"],[type="submit"],[type="reset"],[type="checkbox"],[type="radio"]):disabled, [aria-disabled="true"] { cursor: not-allowed; }
