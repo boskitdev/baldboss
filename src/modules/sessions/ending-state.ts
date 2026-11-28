@@ -21,11 +21,17 @@ const normalize=(s:string)=>s.toLowerCase().replace(/[’]/g,"'").replace(/[^\p{
 // Contextual decision classifier for the already-open ending window, not payment authorization.
 export function clearEndingDecision(text:string,decision:"finish"|"challenge"){
  const t=text.trim().toLowerCase().replace(/[’]/g,"'");
- if(!t||t.length>500||/^(why|how|what|which|could you|can you|would you)\b/.test(t)||/\?|\b(maybe|perhaps|not sure|unsure|might|if|what if|wait|not yet)\b/.test(t))return false;
- const objection=/\b(challenge|dispute|disagree|reconsider|reassess|incorrect|wrong|overlooked|misunderstood|missed|not fair|not agree|don't agree|do not agree)\b/.test(t);
- const close=/\b(that's (?:all|fair|enough)|that is (?:all|fair|enough)|i agree|i accept|i'm done|we're done|we are done|let's (?:finish|end|wrap up)|(?:finish|end|close) (?:the |this )?(?:meeting|review|session)|no (?:more|further) questions|nothing else|(?:thanks|thank you)(?: boss)?[, .!]*$|goodbye|bye)\b/.test(t);
- if(decision==="challenge")return objection&&!/\b(no need to|don't want to|do not want to|not going to)\b/.test(t);
- return close&&!objection&&!/\b(but|however|except|one more|don't|do not)\b/.test(t);
+ if(!t||t.length>500||/^(why|how|what|which|could you|can you|would you|could i|can i)\b/.test(t)||/\?|\b(maybe|perhaps|not sure|unsure|might|if|what if|wait|not yet)\b/.test(t))return false;
+ const objection=/\b(i (?:disagree|dispute|challenge|don't agree|do not agree|want to (?:challenge|dispute|reassess))|you (?:overlooked|misunderstood|missed)|(?:your|that|this|the) (?:score|assessment|criterion|verdict|conclusion|reasoning|assumption|evaluation|rating|interpretation) (?:is|was|seems) (?:incorrect|wrong|unfair|not fair)|(?:please )?(?:reassess|reconsider) (?:the|this|that|your|my)|that's (?:wrong|incorrect|not fair)|that is (?:wrong|incorrect|not fair))\b/.test(t);
+ if(decision==="challenge")return objection&&!/\b(no need to|don't want to|do not want to|not going to|i don't disagree|i do not disagree|i agree with the verdict)\b/.test(t);
+ // Agreement with a single criterion or a polite thanks embedded in another
+ // request is not a meeting-ending decision. Accept stand-alone acknowledgments
+ // or a clear explicit closing; ambiguity falls back to the existing timer/UI.
+ if(objection||/\b(but|however|except|one more|another question|before we|don't|do not|why|how|what|which|explain|clarify|tell me|can you|could you|would you|can i|could i)\b/.test(t))return false;
+ const clean=t.replace(/[,!.]+/g," ").replace(/\s+/g," ").trim();
+ const standalone=/^(?:(?:okay|ok|alright|yes|well) )?(?:that's (?:all|fair|enough)|that is (?:all|fair|enough)|i agree|i accept|i'm done|we're done|we are done|nothing else|no (?:more|further) questions|thanks|thank you|goodbye|bye)(?: (?:boss|thanks|thank you|goodbye|bye))*$/;
+ const explicit=/\b(let's (?:finish|end|wrap up)|(?:finish|end|close) (?:the |this )?(?:meeting|review|session)|no (?:more|further) questions|nothing else)\b/;
+ return standalone.test(clean)||explicit.test(clean);
 }
 export function endingVoiceEvidence(utterance:string,decision:"finish"|"challenge",openedAt:number,turns:HistoryTurn[]|undefined,now=Date.now()){
  if(!clearEndingDecision(utterance,decision))return null;

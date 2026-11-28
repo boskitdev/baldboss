@@ -30,8 +30,9 @@ it("holds Pitch tools during extension decisions and aligns challenge research w
  expect(runtimeStageActions(snapshot,"pitch","idle",{extensionDecision:{state:"reserved"}})).toEqual(["get_session_state","get_evaluation_rubric","record_evidence"]);
  expect(runtimeStageActions(snapshot,"pitch","initial_assessment",{pitchCapturePending:true})).toContain("record_evidence");
  expect(runtimeStageActions(snapshot,"pitch","initial_assessment",{})).not.toContain("record_evidence");
- const ending={version:1,id:"e",phase:"challenge",count:1,usedMs:0,openedAt:new Date().toISOString(),deadline:new Date(Date.now()+30000).toISOString()};
+ const ending={version:1,id:"e",phase:"challenge",count:1,usedMs:0,openedAt:new Date().toISOString(),deadline:new Date(Date.now()+30000).toISOString(),challenge:{id:"c",startedAt:new Date().toISOString(),baseRevision:0,reason:"Dispute criterion",rubricItemIds:["11111111-1111-4111-8111-111111111111"],source:"owner"}};
  expect(runtimeStageActions(snapshot,"verdict","idle",{ending})).toContain("record_evidence");
+ expect(runtimeStageActions(snapshot,"verdict","idle",{ending:{...ending,challenge:undefined}})).not.toContain("record_evidence");
  expect(runtimeStageInstruction(snapshot,"verdict","idle",{ending})).toContain('"record_evidence"');
  expect(runtimeStageActions({...snapshot,boss:{research:{enabled:false}}},"verdict","idle",{ending})).not.toContain("record_evidence");
  expect(runtimeStageActions(snapshot,"verdict","final_assessment",{ending:{...ending,phase:"reassessment"}})).not.toContain("record_evidence");

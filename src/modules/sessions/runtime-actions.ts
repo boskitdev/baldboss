@@ -18,7 +18,7 @@ export function runtimeStageActions(snapshot:unknown,stage:string,processing:str
   // but once the decision is displayed only state/rubric reads are permitted.
   return allowed.filter(a=>a==="get_session_state"||a==="get_evaluation_rubric"||ctx.extensionDecision?.state==="reserved"&&a==="record_evidence");
  }
- if(stage==="verdict"&&processing==="idle"&&e?.phase==="challenge"&&ep?.allowResearch&&research&&allowed.includes("get_session_state"))return [...allowed,"record_evidence"];
+ if(stage==="verdict"&&processing==="idle"&&e?.phase==="challenge"&&e.challenge&&ep?.allowResearch&&research&&allowed.includes("get_session_state"))return [...allowed,"record_evidence"];
  return allowed;
 }
 export function runtimeStageInstruction(snapshot:unknown,stage:string,processing:string,context:unknown){
