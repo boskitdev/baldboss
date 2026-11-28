@@ -5,6 +5,8 @@ import {withDatabase} from "@/integrations/database/transaction.server";
 import {users,criteria,criterionVersions,rubrics,rubricVersions,rubricItems,bosses,appConfig,auditLogs,sessions} from "@/integrations/database/schema";
 import {criterionInput,rubricInput,bossInput} from "./studio-schema";
 import {resolveMeetingPolicy} from "@/config/policies";
+import {loadAssignedRubric} from "@/modules/bosses/assigned-rubric.server";
+import {resolveStagePlan} from "@/config/stage-plan";
 import {inspectAgent} from "@/modules/bosses/configuration";
 import {getNapsterReadClient} from "@/integrations/napster/client.server";
 type Db=Parameters<Parameters<typeof withDatabase>[0]>[0];
@@ -74,7 +76,7 @@ export async function saveBoss(actor:string,input:unknown,id?:string){
  const [current]=id?await tx.select().from(bosses).where(eq(bosses.id,id)).for("update"):[undefined];
  if(id&&(!current||!previous||current.configRevision!==previous.configRevision||current.status!==previous.status||current.slug!==v.slug))throw Error("Boss changed; reload");
  const g=await configurationWindow(tx,[...new Set([v.napsterAgentId,...(current?[current.napsterAgentId]:[])])],id);
- resolveMeetingPolicy(g.meetingPolicy,v.meetingPolicyOverride);await requirePublishedRubric(tx,v.rubricVersionId);
+ const effective=resolveMeetingPolicy(g.meetingPolicy,v.meetingPolicyOverride);const assigned=await loadAssignedRubric(tx,v.rubricVersionId);resolveStagePlan(effective.stagePlan,assigned.rubric.items);await requirePublishedRubric(tx,v.rubricVersionId);
  if(current?.status==="published"&&verified.researchConfig.syncStatus!=="matched")throw Error("Published configuration must match provider readback");
  const fields={...v,...verified};
  const [b]=id?await tx.update(bosses).set({...fields,configRevision:sql`${bosses.configRevision}+1`,updatedAt:new Date()}).where(eq(bosses.id,id)).returning():await tx.insert(bosses).values(fields).returning();

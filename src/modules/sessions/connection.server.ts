@@ -17,6 +17,7 @@ import {meetingPolicySchema} from "@/config/policies";
 import {runtimeRubricSchema} from "@/modules/evaluation/engine";
 import {finalizeReport} from "@/modules/reports/report.server";
 import {controlledReady,supervisedSnapshotAllowed,isSmoke} from "./controlled-policy";
+import {pinnedStagePlan} from "@/config/stage-plan";
 import {composeMeetingProfile} from "./meeting-instructions";
 import {clockPolicy,meetingTiming,activateClock,endClock,userCharge,setupLimit} from "./meeting-clock";
 import {reservationPolicy,unfinishedStatuses} from "./admission";
@@ -75,7 +76,7 @@ export async function issueControlledConnection(owner:string,id:string){
  try{const api=getNapsterReadClient();const verifyStart=Date.now();const agent=await api.getAgent(getPinnedAgentId(prepared.s.configSnapshot));if(agent.providerSettings?.instructions!==snapshot.boss.persona||agent.companionId!==snapshot.boss.avatarRef||agent.voiceId!==snapshot.boss.voiceId||agent.useWebSearch!==snapshot.boss.research.enabled||agent.disableIdleTimeout!==false||agent.mode!=="conversation"||snapshot.boss.research.providerLanguage&&agent.language!==snapshot.boss.research.providerLanguage||snapshot.boss.research.providerTurnDetection&&!sameSettings(agent.providerSettings?.turnDetection,snapshot.boss.research.providerTurnDetection)||snapshot.boss.research.providerNoiseReduction&&!sameSettings(agent.providerSettings?.noiseReduction,snapshot.boss.research.providerNoiseReduction))throw Error("Provider drift");
  console.info("BALDBOSS_STARTUP_TIMING",JSON.stringify({sessionId:id,step:"provider_config_readback",ms:Date.now()-verifyStart}));const createStart=Date.now();
  // The provider receives only meeting context, never private account identifiers. Memory key intentionally omitted.
- grant=await api.createConnection(agent.id,id,composeMeetingProfile(snapshot.rubric,snapshot.meetingPolicy,prepared.s.initialBrief??"",{integration:isSmoke(prepared.s.configSnapshot),research:snapshot.boss.research.enabled,language:snapshot.boss.research.providerLanguage,persona:snapshot.boss.persona}));
+ grant=await api.createConnection(agent.id,id,composeMeetingProfile(snapshot.rubric,snapshot.meetingPolicy,prepared.s.initialBrief??"",{integration:isSmoke(prepared.s.configSnapshot),research:snapshot.boss.research.enabled,language:snapshot.boss.research.providerLanguage,persona:snapshot.boss.persona,stagePlan:pinnedStagePlan(prepared.s.configSnapshot)}));
  console.info("BALDBOSS_STARTUP_TIMING",JSON.stringify({sessionId:id,step:"provider_create",ms:Date.now()-createStart}));
  }catch{await withDatabase(db=>db.transaction(async tx=>{const {s}=await locked(tx,id,owner),p=state(s);if(p.success&&p.data.generation===prepared.job.generation&&!s.reconciledAt)await tx.update(sessions).set({...livePatch(s,{...p.data,phase:"unknown"}),status:"ending",terminationReason:"provider_creation_unresolved"}).where(eq(sessions.id,id));}));throw Error("Provider connection unresolved; no retry permitted");}
  const deliver=await withDatabase(db=>db.transaction(async tx=>{const {g,s,u}=await locked(tx,id,owner),p=state(s);if(!p.success||p.data.generation!==prepared.job.generation||s.reconciledAt||s.providerConnectionId&&s.providerConnectionId!==grant.connection.id)throw Error("Provider binding conflict");
