@@ -7,6 +7,7 @@ import { withDatabase } from "@/integrations/database/transaction.server";
 import { sessions,proposalRevisions,assessments,assessmentItems,researchFindings,sessionEvents,users } from "@/integrations/database/schema";
 import {activeLimit} from "../sessions/meeting-clock";
 import { evaluate,runtimeRubricSchema,proposalSchema } from "./engine";
+import {protectEvidenceCoverage} from "./evidence-integrity";
 export async function persistAssessment(ownerId:string,sessionId:string,expectedVersion:number,input:unknown,invocationId?:string){
  const inputHash=invocationId?createHash("sha256").update(JSON.stringify(assessmentSchema.parse(input))).digest("hex"):null;
  return withDatabase(db=>db.transaction(async tx=>{
@@ -22,9 +23,18 @@ export async function persistAssessment(ownerId:string,sessionId:string,expected
  if(!revision)throw Error("Frozen proposal missing");proposalSchema.parse(revision.content);
  const [existing]=await tx.select().from(assessments).where(and(eq(assessments.sessionId,s.id),eq(assessments.phase,phase)));
  if(existing)throw Error("Assessment already exists");
- const evidence=await tx.select({id:researchFindings.id}).from(researchFindings).where(eq(researchFindings.sessionId,s.id));
+ const evidence=await tx.select({id:researchFindings.id,relatedRubricItemIds:researchFindings.relatedRubricItemIds,sourceUrl:researchFindings.sourceUrl,verificationStatus:researchFindings.verificationStatus}).from(researchFindings).where(eq(researchFindings.sessionId,s.id));
  const allowed=new Set(evidence.filter(e=>z.object({assessmentEvidenceIds:z.array(z.uuid())}).parse(s.contextState).assessmentEvidenceIds.includes(e.id)).map(e=>e.id));
- const result=evaluate(input,snapshot.rubric,allowed);if(result.phase!==phase)throw Error("Assessment phase mismatch");
+ const submitted=assessmentSchema.parse(input);
+ // Validate membership, IDs and the submitted status before applying the conservative coverage guard.
+ const validated=evaluate(submitted,snapshot.rubric,allowed);if(validated.phase!==phase)throw Error("Assessment phase mismatch");
+ let result=validated;
+ if(phase==="final"&&(s.configSnapshot as {providerMode?:string}).providerMode==="napster"){
+  const [first]=await tx.select({id:assessments.id}).from(assessments).where(and(eq(assessments.sessionId,s.id),eq(assessments.phase,"initial")));
+  const prior=first?await tx.select({rubricItemId:assessmentItems.rubricItemId,status:assessmentItems.status,evidenceIds:assessmentItems.evidenceRefs}).from(assessmentItems).where(eq(assessmentItems.assessmentId,first.id)):[];
+  const safePrior=prior.map(i=>({rubricItemId:i.rubricItemId,status:i.status as typeof submitted.items[number]["status"],evidenceIds:z.array(z.uuid()).parse(i.evidenceIds??[])}));
+  result=evaluate({...submitted,items:protectEvidenceCoverage(submitted.items,snapshot.rubric,safePrior,evidence.filter(e=>allowed.has(e.id)))},snapshot.rubric,allowed);
+ }
  const now=new Date();const [a]=await tx.insert(assessments).values({sessionId:s.id,rubricVersionId:s.rubricVersionId,proposalRevisionId:revision.id,phase,status:result.status,score:result.score?.toFixed(2),coverageBps:result.coverageBps,verdictCode:result.verdict,attemptCount:1,finalizedAt:now}).returning();
  await tx.insert(assessmentItems).values(result.items.map(i=>({assessmentId:a.id,rubricVersionId:s.rubricVersionId,rubricItemId:i.rubricItemId,status:i.status,score:i.score?.toFixed(2),rationale:i.rationale,evidenceRefs:i.evidenceIds})));
  await tx.insert(sessionEvents).values({sessionId:s.id,sequence:s.nextTimelineSequence,eventType:phase+"_assessment_completed",stage:s.currentStage,processingState:s.processingState,idempotencyKey:"assessment:"+phase,providerEventId:invocationId,payload:{assessmentId:a.id,coverageBps:result.coverageBps,...(invocationId?{inputHash,result}:{})},occurredAt:now});
