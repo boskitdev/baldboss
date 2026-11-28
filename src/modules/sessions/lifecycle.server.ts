@@ -1,9 +1,11 @@
 import "server-only";
-import {and,eq,asc,sql} from "drizzle-orm";
+import {and,eq,asc,desc,sql} from "drizzle-orm";
 import {z} from "zod";
 import {withDatabase} from "@/integrations/database/transaction.server";
 import {sessions,sessionEvents,sessionMessages,proposalRevisions,assessments,contributions,researchFindings,evaluationReports,users,appConfig} from "@/integrations/database/schema";
 import {proposalSchema,applyAcceptedChanges,runtimeRubricSchema} from "@/modules/evaluation/engine";
+import {endingPolicy} from "@/config/ending-policy";
+import {readEndingState,conclusionState,nextDecision,challengeAvailable,spentChallenge,challengeRequestSchema,type EndingState} from "./ending-state";
 import {stageOptionalActionAllowed} from "@/config/stage-plan";
 import {planExtensionDecision,decisionWindow,type ExtensionDecision,type WarningObservation} from "./compact-policy";
 import type {VoiceDraftDecision} from "./voice-draft-policy";
@@ -109,7 +111,8 @@ export async function freezeRevision(owner:string,id:string,version:number,key:s
 }
 export async function recordResearch(owner:string,id:string,version:number,key:string,input:unknown){
  const v=normalizeResearch(input);
- return withDatabase(db=>db.transaction(async tx=>{const s=await locked(tx,owner,id,version,key);const capture=s.currentStage==="pitch"&&s.processingState==="initial_assessment"&&(s.contextState as {pitchCapturePending?:boolean}).pitchCapturePending===true;if(s.currentStage==="verdict"||s.processingState!=="idle"&&!capture||!stageOptionalActionAllowed(s.configSnapshot,s.currentStage,s.processingState,"record_evidence",capture))throw Error("Research not allowed");if(capture){const cutoff=Date.parse((s.contextState as {pitchCaptureDeadlineAt?:string}).pitchCaptureDeadlineAt??"");if(!Number.isFinite(cutoff)||cutoff<=Date.now())throw Error("Research cutoff elapsed");}else withinStage(s);
+ return withDatabase(db=>db.transaction(async tx=>{const s=await locked(tx,owner,id,version,key);const capture=s.currentStage==="pitch"&&s.processingState==="initial_assessment"&&(s.contextState as {pitchCapturePending?:boolean}).pitchCapturePending===true;const challenge=readEndingState(s.contextState),challengeResearch=s.currentStage==="verdict"&&s.processingState==="idle"&&challenge?.phase==="challenge"&&endingPolicy(s.configSnapshot)?.allowResearch===true&&(s.configSnapshot as {boss?:{research?:{enabled?:boolean}}}).boss?.research?.enabled===true;
+ if(!challengeResearch&&(s.currentStage==="verdict"||s.processingState!=="idle"&&!capture||!stageOptionalActionAllowed(s.configSnapshot,s.currentStage,s.processingState,"record_evidence",capture)))throw Error("Research not allowed");if(capture){const cutoff=Date.parse((s.contextState as {pitchCaptureDeadlineAt?:string}).pitchCaptureDeadlineAt??"");if(!Number.isFinite(cutoff)||cutoff<=Date.now())throw Error("Research cutoff elapsed");}else withinStage(s);
  const related=[...new Set(v.rubricItemIds??[])];if(related.some(item=>!snapshot(s).rubric.items.some(i=>i.id===item)))throw Error("Unknown evidence criterion");
  const [r]=await tx.insert(researchFindings).values({sessionId:id,stage:s.currentStage,relatedRubricItemIds:related,claim:v.claim,summary:v.summary,sourceUrl:v.sourceUrl,sourceTitle:v.sourceTitle,retrievedAt:v.retrievedAt?new Date(v.retrievedAt):null,providerReference:v.providerReference,verificationStatus:v.verificationStatus,idempotencyKey:key}).returning();
  const checkpoint=researchCheckpoint((s.contextState as {researchCheckpoint?:unknown}).researchCheckpoint);return event(tx,s,key,"research_completed",{contextState:{...s.contextState as object,researchCheckpoint:{...checkpoint,state:v.sourceUrl?"source_reported":"finding_without_source",criterionIds:related,updatedAt:new Date().toISOString()}}}, {findingId:r.id});
@@ -129,8 +132,16 @@ export async function appendFinalTranscript(owner:string,id:string,version:numbe
 export async function enterVerdict(owner:string,id:string,version:number,key:string){
  const result=await withDatabase(db=>db.transaction(async tx=>{const s=await locked(tx,owner,id,version,key);
  if(s.currentStage!=="improvement"||s.processingState!=="final_assessment")throw Error("Illegal stage");
- const [report]=await tx.select().from(evaluationReports).where(eq(evaluationReports.sessionId,id));if(!report)throw Error("Report must be finalized");
- return event(tx,s,key,"stage_entered",{currentStage:"verdict",processingState:"idle",processingDeadlineAt:null,stageDeadlineAt:deadline(s,snapshot(s).meetingPolicy.verdictSeconds)});
+ const [report]=await tx.select().from(evaluationReports).where(eq(evaluationReports.sessionId,id));
+ const policy=endingPolicy(s.configSnapshot);
+ if(!policy){if(!report)throw Error("Report must be finalized");return event(tx,s,key,"stage_entered",{currentStage:"verdict",processingState:"idle",processingDeadlineAt:null,stageDeadlineAt:deadline(s,snapshot(s).meetingPolicy.verdictSeconds)});}
+ const [final]=await tx.select().from(assessments).where(and(eq(assessments.sessionId,id),eq(assessments.phase,"final"))).orderBy(desc(assessments.revisionNo)).limit(1);if(!final?.finalizedAt)throw Error("Final assessment required");
+ // Existing immutable publications keep their original ending semantics and are never superseded.
+ if(report)return event(tx,s,key,"stage_entered",{currentStage:"verdict",processingState:"idle",processingDeadlineAt:null,stageDeadlineAt:deadline(s,snapshot(s).meetingPolicy.verdictSeconds)});
+ const now=Date.now(),until=Math.min(now+snapshot(s).meetingPolicy.verdictSeconds*1000,activeLimit(s).getTime()-(snapshot(s).reservationPolicy.finalizationReserveSeconds+policy.decisionSeconds)*1000);
+ if(until<=now)throw Error("No protected verdict window");
+ const ending=conclusionState(key,now,until);
+ return event(tx,s,key,"stage_entered",{currentStage:"verdict",processingState:"idle",processingDeadlineAt:null,stageDeadlineAt:new Date(until),contextState:{...s.contextState as object,ending}});
  }));
  return protectStage(result,owner);
 }
@@ -181,5 +192,50 @@ export async function beginPitchCapture(owner:string,id:string,version:number,ke
  const until=deadline(s,snapshot(s).meetingPolicy.assessmentHardTimeoutSeconds,true);
  if(until.getTime()-Date.now()<3000)throw Error("No safe assessment reserve");
  return event(tx,s,key,"processing_started",{processingState:"initial_assessment",processingDeadlineAt:until,contextState:{...s.contextState as object,pitchCapturePending:true,extensionDecision:null,pitchCaptureDeadlineAt:new Date(Math.max(Date.now()+1000,until.getTime()-Math.min(10000,Math.floor((until.getTime()-Date.now())/2)))).toISOString(),pitchCaptureBoundaryAt:new Date(Math.min(Date.now(),s.stageDeadlineAt?.getTime()??Date.now())).toISOString()}},{source:"pitch_capture"});
+ }));return protectStage(result,owner);
+}
+
+function endingCap(s:Session){return activeLimit(s).getTime()-snapshot(s).reservationPolicy.finalizationReserveSeconds*1000;}
+function endingContext(s:Session){const p=endingPolicy(s.configSnapshot),e=readEndingState(s.contextState);if(!p||!e||s.currentStage!=="verdict")throw Error("Ending flow unavailable");return {p,e};}
+export async function openVerdictDecision(owner:string,id:string,version:number,key:string,endingId:string,observation:"adjacent_speech"|"bounded_fallback"){
+ const result=await withDatabase(db=>db.transaction(async tx=>{const s=await locked(tx,owner,id,version,key);idle(s,"verdict");const {p,e}=endingContext(s);
+ if(e.id!==endingId||e.phase!=="conclusion"||observation==="bounded_fallback"&&Date.now()<Date.parse(e.deadline))throw Error("Conclusion not ready");
+ const next=nextDecision(e,key,Date.now(),endingCap(s),p,observation);if(!next)throw Error("No protected decision window");
+ return event(tx,s,key,"verdict_decision_opened",{stageDeadlineAt:new Date(next.deadline),contextState:{...s.contextState as object,ending:next}},{observation});
+ }));return protectStage(result,owner);
+}
+export async function acceptVerdictChallenge(owner:string,id:string,version:number,key:string,endingId:string,input:unknown){
+ const v=challengeRequestSchema.parse(input);
+ const result=await withDatabase(db=>db.transaction(async tx=>{const s=await locked(tx,owner,id,version,key);idle(s,"verdict");const {p,e}=endingContext(s);
+ if(e.id!==endingId||!challengeAvailable(p,e,Date.now(),activeLimit(s).getTime(),snapshot(s).reservationPolicy.finalizationReserveSeconds,snapshot(s).meetingPolicy.verdictSeconds))throw Error("Challenge unavailable within reserved time");
+ if(v.source!=="owner"&&!p.allowVoiceDecision)throw Error("Voice decision disabled");
+ if(v.rubricItemIds.some(i=>!snapshot(s).rubric.items.some(r=>r.id===i)))throw Error("Foreign criterion");
+ const [published]=await tx.select({id:evaluationReports.id}).from(evaluationReports).where(eq(evaluationReports.sessionId,id));if(published)throw Error("Report already published");
+ const [final]=await tx.select().from(assessments).where(and(eq(assessments.sessionId,id),eq(assessments.phase,"final"))).orderBy(desc(assessments.revisionNo)).limit(1);if(!final?.finalizedAt)throw Error("Final assessment unavailable");
+ const now=Date.now(),until=now+p.challengeSeconds*1000;
+ const next:EndingState={...e,id:key,phase:"challenge",count:e.count+1,openedAt:new Date(now).toISOString(),deadline:new Date(until).toISOString(),challenge:{...v,id:key,startedAt:new Date(now).toISOString(),baseRevision:final.revisionNo}};
+ return event(tx,s,key,"verdict_challenge_accepted",{stageDeadlineAt:new Date(until),contextState:{...s.contextState as object,ending:next}},{challengeId:key,count:next.count,source:v.source,criterionIds:v.rubricItemIds});
+ }));return protectStage(result,owner);
+}
+export async function startChallengeReassessment(owner:string,id:string,version:number,key:string,reason:string){
+ const why=z.string().trim().min(3).max(1000).parse(reason);
+ const result=await withDatabase(db=>db.transaction(async tx=>{const s=await locked(tx,owner,id,version,key);idle(s,"verdict");withinStage(s);const {p,e}=endingContext(s);if(e.phase!=="challenge"||!e.challenge)throw Error("No accepted challenge");
+ const now=Date.now(),until=Math.min(now+snapshot(s).meetingPolicy.assessmentHardTimeoutSeconds*1000,Date.parse(e.challenge.startedAt)+p.maxAdditionalSeconds*1000-e.usedMs,endingCap(s)-(p.decisionSeconds+snapshot(s).meetingPolicy.verdictSeconds)*1000);
+ if(until-now<5000)throw Error("Insufficient protected reassessment time");
+ const evidence=await tx.select({id:researchFindings.id}).from(researchFindings).where(eq(researchFindings.sessionId,id));
+ const next:EndingState={...e,phase:"reassessment",deadline:new Date(until).toISOString()};
+ return event(tx,s,key,"challenge_reassessment_started",{processingState:"final_assessment",processingDeadlineAt:new Date(until),contextState:{...s.contextState as object,ending:next,assessmentEvidenceIds:evidence.map(f=>f.id),challengeReassessmentReason:why}},{challengeId:e.challenge.id});
+ }));return protectStage(result,owner);
+}
+export async function finishChallengeRound(owner:string,id:string,version:number,key:string,revised:boolean){
+ const result=await withDatabase(db=>db.transaction(async tx=>{const s=await locked(tx,owner,id,version,key);const {p,e}=endingContext(s);if(!e.challenge||!(e.phase==="challenge"||e.phase==="reassessment"))throw Error("No current challenge");
+ const [latest]=await tx.select().from(assessments).where(and(eq(assessments.sessionId,id),eq(assessments.phase,"final"))).orderBy(desc(assessments.revisionNo)).limit(1);
+ const persisted=!!latest?.finalizedAt&&latest.revisionNo===e.challenge.baseRevision+1&&(latest.challenge as {id?:string})?.id===e.challenge.id;
+ if(revised!==persisted)throw Error("Challenge assessment state changed");
+ const now=Date.now(),base={...e,usedMs:spentChallenge(e,now),challenge:undefined};
+ const until=Math.min(now+snapshot(s).meetingPolicy.verdictSeconds*1000,endingCap(s)-p.decisionSeconds*1000);
+ const next=persisted&&until>now?conclusionState(key,now,until,base):nextDecision(base,key,now,endingCap(s),p);
+ if(!next)throw Error("Ending reserve elapsed");
+ return event(tx,s,key,persisted?"challenge_reassessment_completed":"challenge_resolved_without_revision",{processingState:"idle",processingDeadlineAt:null,stageDeadlineAt:new Date(next.deadline),contextState:{...s.contextState as object,ending:next,challengeReassessmentReason:null}},{challengeId:e.challenge.id,revisionNo:latest?.revisionNo??0});
  }));return protectStage(result,owner);
 }

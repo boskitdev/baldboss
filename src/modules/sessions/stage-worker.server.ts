@@ -1,10 +1,12 @@
 import "server-only";
-import {eq,and} from "drizzle-orm";
+import {eq,and,desc} from "drizzle-orm";
 import {getDatabase} from "@/integrations/database/client.server";
 import {sessions,assessments} from "@/integrations/database/schema";
 import {getNapsterReadClient} from "@/integrations/napster/client.server";
 import {stageBoundaryJob,type DeadlineJob} from "@/integrations/scheduler/qstash";
-import {freezePitch,freezeRevision,enterImprovement,enterVerdict,beginPitchCapture} from "./lifecycle.server";
+import {endingPolicy} from "@/config/ending-policy";
+import {readEndingState} from "./ending-state";
+import {freezePitch,freezeRevision,enterImprovement,enterVerdict,beginPitchCapture,openVerdictDecision,finishChallengeRound} from "./lifecycle.server";
 import {finalizeReport} from "@/modules/reports/report.server";
 import {endControlledSession} from "./connection.server";
 import {proposalSchema} from "@/modules/evaluation/engine";
@@ -27,7 +29,17 @@ export async function runStageWatchdog(job:DeadlineJob){
   const p=reservationPolicy.parse((s.configSnapshot as {reservationPolicy:unknown}).reservationPolicy);
   const reserveAt=activeLimit(s).getTime()-p.finalizationReserveSeconds*1000;
   const now=Date.now(),key="watchdog:"+s.rowVersion;
-  if(s.currentStage==="verdict"&&s.stageDeadlineAt&&s.stageDeadlineAt.getTime()<=now){await endControlledSession(s.id,"verdict_deadline",undefined,undefined,job);return;}
+  if(s.currentStage==="verdict"){
+   const e=readEndingState(s.contextState);
+   if(e&&endingPolicy(s.configSnapshot)){
+    if(e.phase==="reassessment"){const [a]=await db.select().from(assessments).where(and(eq(assessments.sessionId,s.id),eq(assessments.phase,"final"))).orderBy(desc(assessments.revisionNo)).limit(1);const revised=!!e.challenge&&a?.revisionNo===e.challenge.baseRevision+1;if(revised||Date.parse(e.deadline)<=now){try{await finishChallengeRound(s.userId,s.id,s.rowVersion,key,revised);}catch{await endControlledSession(s.id,"verdict_deadline",undefined,undefined,job); }return;}}
+    else if(Date.parse(e.deadline)<=now){if(e.phase==="conclusion"){try{await openVerdictDecision(s.userId,s.id,s.rowVersion,key,e.id,"bounded_fallback");}catch{await endControlledSession(s.id,"verdict_deadline",undefined,undefined,job);}return;}
+    if(e.phase==="challenge"){try{await finishChallengeRound(s.userId,s.id,s.rowVersion,key,false);}catch{await endControlledSession(s.id,"verdict_deadline",undefined,undefined,job);}return;}
+    await endControlledSession(s.id,"verdict_deadline",undefined,undefined,job);return;}
+    return;
+   }
+   if(s.stageDeadlineAt&&s.stageDeadlineAt.getTime()<=now){await endControlledSession(s.id,"verdict_deadline",undefined,undefined,job);return;}
+  }
   if(s.processingState==="initial_assessment"){
    const capture=s.contextState as {pitchCapturePending?:boolean;pitchCaptureDeadlineAt?:string;pitchCandidate?:unknown};if(capture.pitchCapturePending&&capture.pitchCaptureDeadlineAt&&Date.parse(capture.pitchCaptureDeadlineAt)<=now){const candidate=proposalSchema.safeParse(capture.pitchCandidate??{summary:s.initialBrief??"",fields:{}});if(candidate.success&&s.processingDeadlineAt&&s.processingDeadlineAt.getTime()>now+1000){await freezePitch(s.userId,s.id,s.rowVersion,key,candidate.data,true);return;}await endControlledSession(s.id,"pitch_capture_timeout",undefined,undefined,job);return;}
    const [a]=await db.select().from(assessments).where(and(eq(assessments.sessionId,s.id),eq(assessments.phase,"initial")));
@@ -35,7 +47,7 @@ export async function runStageWatchdog(job:DeadlineJob){
    else if(now>=reserveAt||(s.processingDeadlineAt?.getTime()??Infinity)<=now){await endControlledSession(s.id,(s.contextState as {pitchCapturePending?:boolean}).pitchCapturePending?"pitch_capture_timeout":"initial_assessment_incomplete",undefined,undefined,job);return;}
   }else if(s.processingState==="final_assessment"){
    const [a]=await db.select().from(assessments).where(and(eq(assessments.sessionId,s.id),eq(assessments.phase,"final")));
-   if(a?.finalizedAt&&(a.status==="complete"||a.status==="partial")){await finalizeReport(s.userId,s.id);await enterVerdict(s.userId,s.id,s.rowVersion,key);}
+   if(a?.finalizedAt&&(a.status==="complete"||a.status==="partial")){if(!endingPolicy(s.configSnapshot))await finalizeReport(s.userId,s.id);await enterVerdict(s.userId,s.id,s.rowVersion,key);}
    else if((s.processingDeadlineAt?.getTime()??Infinity)<=now){await endControlledSession(s.id,"final_assessment_incomplete",undefined,undefined,job);return;}
   }else if(s.processingState==="idle"&&s.currentStage==="pitch"&&s.stageDeadlineAt&&s.stageDeadlineAt.getTime()<=now){
    if(now>=reserveAt||!s.providerConnectionId){await endControlledSession(s.id,"pitch_deadline_no_reserve",undefined,undefined,job);return;}

@@ -1,0 +1,6 @@
+import {z} from "zod";
+export const endingPolicySchema=z.object({version:z.literal(1),enabled:z.boolean(),challengesEnabled:z.boolean(),maxChallenges:z.number().int().min(0).max(3),decisionSeconds:z.number().int().min(5).max(30),challengeSeconds:z.number().int().min(10).max(60),maxAdditionalSeconds:z.number().int().min(0).max(90),allowVoiceDecision:z.boolean(),allowResearch:z.boolean(),silenceAction:z.literal("finish"),requireNewEvidenceForScoreChange:z.literal(true)}).strict().refine(p=>!p.challengesEnabled||p.maxChallenges===0||p.maxAdditionalSeconds>=p.challengeSeconds,"Challenge allowance must cover the discussion target");
+export type EndingPolicy=z.infer<typeof endingPolicySchema>;
+export const defaultEndingPolicy:EndingPolicy={version:1,enabled:true,challengesEnabled:true,maxChallenges:3,decisionSeconds:10,challengeSeconds:30,maxAdditionalSeconds:90,allowVoiceDecision:true,allowResearch:true,silenceAction:"finish",requireNewEvidenceForScoreChange:true};
+// Historical snapshots without the field retain their previous verdict behavior.
+export function endingPolicy(snapshot:unknown){const p=endingPolicySchema.safeParse((snapshot as {meetingPolicy?:{endingPolicy?:unknown}})?.meetingPolicy?.endingPolicy);return p.success&&p.data.enabled?p.data:null;}

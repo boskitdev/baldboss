@@ -19,6 +19,7 @@ import {endControlledSession} from "../../src/modules/sessions/connection.server
 import {finalizeReport} from "../../src/modules/reports/report.server";
 import {loadPublishedBoss,loadPublishedBossCatalog} from "../../src/modules/bosses/catalog.server";
 import {getPinnedAgentId,getPinnedBossName} from "../../src/modules/bosses/configuration";
+import {defaultEndingPolicy} from "../../src/config/ending-policy";
 import {defaultStagePlan} from "../../src/config/stage-plan";
 import {effectiveBossPreview} from "../../src/modules/admin/effective-boss.server";
 import {runtimeRubricSchema} from "../../src/modules/evaluation/engine";
@@ -37,7 +38,7 @@ it.skipIf(!isolated)("isolated real Neon studio -> reservation -> pitch -> asses
  await expect(saveRubric(admin.id,{...rubric,items:[{criterionVersionId:c.versionId,weightBps:9999}]})).rejects.toThrow();
  const r=await saveRubric(admin.id,rubric);await publishRubric(admin.id,r.id,r.versionId);
  const configuredPlan=defaultStagePlan();configuredPlan.stages.pitch.behavior="Listen to the fixture request before responding.";configuredPlan.stages.pitch.focus="selected";configuredPlan.stages.pitch.criterionVersionIds=[c.versionId];
- const bossInput={slug,displayName:"Synthetic Boss",description:"Isolated fake provider only",specialization:"Test",napsterAgentId:"fixture-agent-"+tag,avatarRef:null,personaInstructions:"Fixture persona v1",rubricVersionId:r.versionId,researchConfig:{enabled:false},meetingPolicyOverride:{pitchSeconds:40,improvementSeconds:75,verdictSeconds:15,stagePlan:configuredPlan}};
+ const bossInput={slug,displayName:"Synthetic Boss",description:"Isolated fake provider only",specialization:"Test",napsterAgentId:"fixture-agent-"+tag,avatarRef:null,personaInstructions:"Fixture persona v1",rubricVersionId:r.versionId,researchConfig:{enabled:false},meetingPolicyOverride:{pitchSeconds:40,improvementSeconds:75,verdictSeconds:15,endingPolicy:{...defaultEndingPolicy,enabled:false},stagePlan:configuredPlan}};
  const b=await saveBoss(admin.id,bossInput);expect(b.status).toBe("draft");const preview=await effectiveBossPreview(b.id);expect(preview.snapshot.stagePlan).toEqual(configuredPlan);expect(preview.profile.stageGuidance.join(" ")).toContain(configuredPlan.stages.pitch.behavior);expect(preview.snapshot.rubric.id).toBe(r.versionId);
  // Exercise the real application publication service with an isolated, mocked provider boundary.
  await expect(changeBossStatus(owner.id,b.id,"publish")).rejects.toThrow("Administrator required");
