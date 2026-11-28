@@ -19,7 +19,7 @@ export function needsPitchCapture(hasValidCandidate:boolean,hasExtensionDecision
 
 export const extensionWarning="We're running out of pitch time. Would you like another minute?";
 export function decisionWindow(now:number,d:ExtensionDecision,observation:WarningObservation){
- if(d.state!=="reserved"||!d.warningDeadline)return null;const warning=Date.parse(d.warningDeadline),reserved=Date.parse(d.decisionDeadline);if(observation==="bounded_fallback"&&now<warning)return null;if(now+13000>reserved)return null;return {...d,state:"awaiting" as const,warningObservation:observation,warningObservedAt:new Date(now).toISOString(),decisionDeadline:new Date(now+13000).toISOString()};
+ if(d.state!=="reserved"||!d.warningDeadline)return null;const warning=Date.parse(d.warningDeadline),reserved=Date.parse(d.decisionDeadline);if(observation==="bounded_fallback"&&now<warning)return null;const until=Math.min(now+13000,reserved);if(until-now<10000)return null;return {...d,state:"awaiting" as const,warningObservation:observation,warningObservedAt:new Date(now).toISOString(),decisionDeadline:new Date(until).toISOString()};
 }
 export function matchesExtensionWarning(text:string){const s=text.toLowerCase().replace(/[^a-z\s]/g,"").replace(/\s+/g," ").trim();return /running out of pitch time/.test(s)&&/would you like another minute/.test(s);}
 

@@ -56,3 +56,12 @@ export function createPhaseDispatch(){
   try{await send();return true;}finally{op.pending=false;}
  }};
 }
+
+// SDK getters are observations, not proof of recognition. Give an in-flight turn
+// a bounded chance to complete without extending the server's processing deadline.
+export function conversationalBoundary(media:{userTalking:boolean;bossTalking:boolean}|null,elapsedMs:number,remainingMs:number){
+ if(remainingMs<=2000)return "expired" as const;
+ if(media&&!media.userTalking&&!media.bossTalking)return "ready" as const;
+ const wait=media?.userTalking?3000:media?.bossTalking?2000:1200;
+ return elapsedMs<wait&&remainingMs>wait+2000?"wait" as const:"bounded_fallback" as const;
+}

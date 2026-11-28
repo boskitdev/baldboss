@@ -6,7 +6,7 @@ import {getNapsterReadClient} from "@/integrations/napster/client.server";
 import {stageBoundaryJob,type DeadlineJob} from "@/integrations/scheduler/qstash";
 import {endingPolicy} from "@/config/ending-policy";
 import {readEndingState} from "./ending-state";
-import {freezePitch,freezeRevision,enterImprovement,enterVerdict,beginPitchCapture,openVerdictDecision,finishChallengeRound} from "./lifecycle.server";
+import {freezePitch,freezeRevision,enterImprovement,enterVerdict,beginPitchCapture,openVerdictDecision,finishChallengeRound,acknowledgePitchWarning} from "./lifecycle.server";
 import {finalizeReport} from "@/modules/reports/report.server";
 import {endControlledSession} from "./connection.server";
 import {proposalSchema} from "@/modules/evaluation/engine";
@@ -29,6 +29,8 @@ export async function runStageWatchdog(job:DeadlineJob){
   const p=reservationPolicy.parse((s.configSnapshot as {reservationPolicy:unknown}).reservationPolicy);
   const reserveAt=activeLimit(s).getTime()-p.finalizationReserveSeconds*1000;
   const now=Date.now(),key="watchdog:"+s.rowVersion;
+  const extension=(s.contextState as {extensionDecision?:import("./compact-policy").ExtensionDecision}).extensionDecision;
+  if(s.currentStage==="pitch"&&s.processingState==="idle"&&extension?.state==="reserved"&&extension.warningDeadline&&Date.parse(extension.warningDeadline)<=now){try{await acknowledgePitchWarning(s.userId,s.id,s.rowVersion,key,extension.id,"bounded_fallback");}catch{await beginPitchCapture(s.userId,s.id,s.rowVersion,key+":capture");}return;}
   if(s.currentStage==="verdict"){
    const e=readEndingState(s.contextState);
    if(e&&endingPolicy(s.configSnapshot)){
