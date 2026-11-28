@@ -7,6 +7,7 @@ import {proposalSchema,applyAcceptedChanges,runtimeRubricSchema} from "@/modules
 import {endingPolicy} from "@/config/ending-policy";
 import {readEndingState,conclusionState,nextDecision,challengeAvailable,spentChallenge,challengeRequestSchema,type EndingState} from "./ending-state";
 import {stageOptionalActionAllowed} from "@/config/stage-plan";
+import {runtimeStageActions} from "./runtime-actions";
 import {planExtensionDecision,decisionWindow,type ExtensionDecision,type WarningObservation} from "./compact-policy";
 import type {VoiceDraftDecision} from "./voice-draft-policy";
 import {schedulerLedger} from "@/integrations/scheduler/accounting";
@@ -113,6 +114,7 @@ export async function freezeRevision(owner:string,id:string,version:number,key:s
 export async function recordResearch(owner:string,id:string,version:number,key:string,input:unknown){
  const v=normalizeResearch(input);
  return withDatabase(db=>db.transaction(async tx=>{const s=await locked(tx,owner,id,version,key);const capture=s.currentStage==="pitch"&&s.processingState==="initial_assessment"&&(s.contextState as {pitchCapturePending?:boolean}).pitchCapturePending===true;const challenge=readEndingState(s.contextState),challengeResearch=s.currentStage==="verdict"&&s.processingState==="idle"&&challenge?.phase==="challenge"&&endingPolicy(s.configSnapshot)?.allowResearch===true&&(s.configSnapshot as {boss?:{research?:{enabled?:boolean}}}).boss?.research?.enabled===true;
+ if(snapshot(s).providerMode==="napster"&&!runtimeStageActions(s.configSnapshot,s.currentStage,s.processingState,s.contextState).includes("record_evidence"))throw Error("Research not allowed in current phase");
  if(!challengeResearch&&(s.currentStage==="verdict"||s.processingState!=="idle"&&!capture||!stageOptionalActionAllowed(s.configSnapshot,s.currentStage,s.processingState,"record_evidence",capture)))throw Error("Research not allowed");if(capture){const cutoff=Date.parse((s.contextState as {pitchCaptureDeadlineAt?:string}).pitchCaptureDeadlineAt??"");if(!Number.isFinite(cutoff)||cutoff<=Date.now())throw Error("Research cutoff elapsed");}else withinStage(s);
  const related=[...new Set(v.rubricItemIds??[])];if(related.some(item=>!snapshot(s).rubric.items.some(i=>i.id===item)))throw Error("Unknown evidence criterion");
  const [r]=await tx.insert(researchFindings).values({sessionId:id,stage:s.currentStage,relatedRubricItemIds:related,claim:v.claim,summary:v.summary,sourceUrl:v.sourceUrl,sourceTitle:v.sourceTitle,retrievedAt:v.retrievedAt?new Date(v.retrievedAt):null,providerReference:v.providerReference,verificationStatus:v.verificationStatus,idempotencyKey:key}).returning();
@@ -150,7 +152,7 @@ export async function markEnding(owner:string,id:string,version:number,key:strin
 
 export async function updateContext(owner:string,id:string,version:number,key:string,fieldKey:string,value:string,contextStatus:"missing"|"collected"|"researching"|"unknown"|"not_applicable"="collected"){
  const valid=z.string().trim().min(1).max(16000).parse(value);
- return withDatabase(db=>db.transaction(async tx=>{const s=await locked(tx,owner,id,version,key);if(s.processingState!=="idle"||s.currentStage==="verdict")throw Error("Context update unavailable");withinStage(s);
+ return withDatabase(db=>db.transaction(async tx=>{const s=await locked(tx,owner,id,version,key);if(s.processingState!=="idle"||s.currentStage==="verdict")throw Error("Context update unavailable");if(snapshot(s).providerMode==="napster"){const allowed=runtimeStageActions(s.configSnapshot,s.currentStage,s.processingState,s.contextState);if(!allowed.includes("update_context")||contextStatus==="researching"&&!allowed.includes("record_evidence"))throw Error("Context update unavailable");}withinStage(s);
  const rubric=snapshot(s).rubric,known=rubric.items.flatMap(i=>z.array(z.object({key:z.string()})).parse(i.requiredContext).map(c=>i.id+":"+c.key));if(!known.includes(fieldKey))throw Error("Unknown context field");
  const context=z.object({collected:z.record(z.string(),z.string()).optional(),contextStatuses:z.record(z.string(),z.object({state:z.enum(["missing","collected","researching","unknown","not_applicable"]),note:z.string()})).optional()}).passthrough().parse(s.contextState);
  const collected={...context.collected};if(contextStatus==="collected")collected[fieldKey]=valid;else delete collected[fieldKey];
@@ -182,7 +184,7 @@ export async function extendPitch(owner:string,id:string,version:number,key:stri
  // A provider-generated proposal draft is a candidate, not an official snapshot or user confirmation.
  export async function storePitchCandidate(owner:string,id:string,version:number,key:string,input:unknown){
   const candidate=proposalSchema.parse(input);
-  return withDatabase(db=>db.transaction(async tx=>{const s=await locked(tx,owner,id,version,key);idle(s,"pitch");withinStage(s);
+  return withDatabase(db=>db.transaction(async tx=>{const s=await locked(tx,owner,id,version,key);idle(s,"pitch");withinStage(s);if(snapshot(s).providerMode==="napster"&&!runtimeStageActions(s.configSnapshot,s.currentStage,s.processingState,s.contextState).includes("request_stage_transition"))throw Error("Time decision pending");
    return event(tx,s,key,"proposal_candidate_received",{contextState:{...s.contextState as object,pitchCandidate:candidate,researchCheckpoint:researchCheckpoint((s.contextState as {researchCheckpoint?:unknown}).researchCheckpoint,!!(s.configSnapshot as {boss?:{research?:{enabled?:boolean}}}).boss?.research?.enabled)}},{candidateSource:"provider_summary"});
   }));
  }

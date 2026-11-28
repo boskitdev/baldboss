@@ -20,9 +20,10 @@ export function buildToolInspection(bossId:string,revision:number,functions:{id:
  const attached=[...new Set(functions.filter(f=>f.flow==="explicit"&&isBossTool(f.name)).map(f=>f.name as BossToolName))];
  return {bossId,revision,checkedAt:new Date().toISOString(),attached,total,unreadable:Math.max(0,total-functions.length),unrecognized:functions.filter(f=>f.flow!=="explicit"||!isBossTool(f.name)).length,nativeSearch};
 }
-export function configuredTools(plan:StagePlan,policy:{allowVoiceDraftChanges?:boolean;pitchMaxExtensions:number},research:boolean){
+export function configuredTools(plan:StagePlan,policy:{allowVoiceDraftChanges?:boolean;pitchMaxExtensions:number;endingPolicy?:{enabled:boolean;challengesEnabled:boolean;allowResearch:boolean;maxChallenges:number}},research:boolean){
  return (Object.keys(toolRegistry) as BossToolName[]).map(name=>{
  const stages=stageKeys.filter(key=>platformActions[key].some(a=>a===name||a.startsWith(name+" ("))||(plan.stages[key].optionalActions as string[]).includes(name)).map(key=>({key,label:plan.stages[key].displayName,optional:!platformActions[key].some(a=>a===name||a.startsWith(name+" ("))}));
+ if(name==="record_evidence"&&research&&policy.endingPolicy?.enabled&&policy.endingPolicy.challengesEnabled&&policy.endingPolicy.maxChallenges>0&&policy.endingPolicy.allowResearch)stages.push({key:"verdict",label:"Accepted challenge only",optional:true});
  const blocked=name==="record_evidence"&&!research?"Native research disabled":name==="resolve_change"&&!policy.allowVoiceDraftChanges?"Spoken draft decisions disabled":name==="request_stage_extension"&&policy.pitchMaxExtensions===0?"Pitch extensions disabled":null;
  return {name,...toolDescriptions[name],stages,blocked};
  });

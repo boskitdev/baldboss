@@ -20,3 +20,25 @@ it("resolves compact duration before admitting and rejects longer unprotected co
  expect(effectiveDuration(compactMeetingPolicy,p)).toMatchObject({target:150,protectedStageSeconds:180,requiredActiveSeconds:195,activeMaximum:225,compatible:true});
  expect(()=>assertDurationCompatible({...compactMeetingPolicy,pitchSeconds:180},p)).toThrow("protected platform");
 });
+
+import {runtimeStageActions,runtimeStageInstruction} from "@/modules/sessions/runtime-actions";
+import {defaultEndingPolicy} from "@/config/ending-policy";
+it("holds Pitch tools during extension decisions and aligns challenge research with actual policy",()=>{
+ const plan=defaultStagePlan(),snapshot={stagePlan:plan,boss:{research:{enabled:true}},meetingPolicy:{...compactMeetingPolicy,allowVoiceDraftChanges:true,endingPolicy:defaultEndingPolicy}};
+ const hold={extensionDecision:{state:"awaiting"}};
+ expect(runtimeStageActions(snapshot,"pitch","idle",hold)).toEqual(["get_session_state","get_evaluation_rubric"]);
+ expect(runtimeStageActions(snapshot,"pitch","idle",{extensionDecision:{state:"reserved"}})).toEqual(["get_session_state","get_evaluation_rubric","record_evidence"]);
+ expect(runtimeStageActions(snapshot,"pitch","initial_assessment",{pitchCapturePending:true})).toContain("record_evidence");
+ expect(runtimeStageActions(snapshot,"pitch","initial_assessment",{})).not.toContain("record_evidence");
+ const ending={version:1,id:"e",phase:"challenge",count:1,usedMs:0,openedAt:new Date().toISOString(),deadline:new Date(Date.now()+30000).toISOString()};
+ expect(runtimeStageActions(snapshot,"verdict","idle",{ending})).toContain("record_evidence");
+ expect(runtimeStageInstruction(snapshot,"verdict","idle",{ending})).toContain('"record_evidence"');
+ expect(runtimeStageActions({...snapshot,boss:{research:{enabled:false}}},"verdict","idle",{ending})).not.toContain("record_evidence");
+ expect(runtimeStageActions(snapshot,"verdict","final_assessment",{ending:{...ending,phase:"reassessment"}})).not.toContain("record_evidence");
+ expect(runtimeStageActions(snapshot,"verdict","idle",{ending:{...ending,phase:"decision"}})).not.toContain("record_evidence");
+ expect(runtimeStageActions({...snapshot,stagePlan:{version:999}},"verdict","idle",{ending})).toEqual([]);
+});
+it("discloses the compact profile's actual optional time limitations",()=>{
+ const d=effectiveDuration({...compactMeetingPolicy,endingPolicy:defaultEndingPolicy},activeReservation("evaluation"));
+ expect(d).toMatchObject({target:150,requiredActiveSeconds:205,activeMaximum:225,extensionDecisionSeconds:25,pitchExtensionPossible:false,challengeLatestAt:154,challengePossibleAtTarget:true});
+});
