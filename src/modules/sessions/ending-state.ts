@@ -21,7 +21,7 @@ const normalize=(s:string)=>s.toLowerCase().replace(/[’]/g,"'").replace(/[^\p{
 // Contextual decision classifier for the already-open ending window, not payment authorization.
 export function clearEndingDecision(text:string,decision:"finish"|"challenge"){
  const t=text.trim().toLowerCase().replace(/[’]/g,"'");
- if(!t||t.length>500||/\?|\b(maybe|perhaps|not sure|unsure|might|if|what if|wait|not yet)\b/.test(t))return false;
+ if(!t||t.length>500||/^(why|how|what|which|could you|can you|would you)\b/.test(t)||/\?|\b(maybe|perhaps|not sure|unsure|might|if|what if|wait|not yet)\b/.test(t))return false;
  const objection=/\b(challenge|dispute|disagree|reconsider|reassess|incorrect|wrong|overlooked|misunderstood|missed|not fair|not agree|don't agree|do not agree)\b/.test(t);
  const close=/\b(that's (?:all|fair|enough)|that is (?:all|fair|enough)|i agree|i accept|i'm done|we're done|we are done|let's (?:finish|end|wrap up)|(?:finish|end|close) (?:the |this )?(?:meeting|review|session)|no (?:more|further) questions|nothing else|(?:thanks|thank you)(?: boss)?[, .!]*$|goodbye|bye)\b/.test(t);
  if(decision==="challenge")return objection&&!/\b(no need to|don't want to|do not want to|not going to)\b/.test(t);
