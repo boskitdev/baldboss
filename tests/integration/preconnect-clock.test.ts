@@ -14,7 +14,7 @@ vi.mock("../../src/integrations/napster/client.server",()=>({getNapsterReadClien
 })}));
 import {getDatabase} from "../../src/integrations/database/client.server";
 import {appConfig,bosses,users,sessions,usageLedger} from "../../src/integrations/database/schema";
-import {reserveControlledSession} from "../../src/modules/sessions/admission.server";
+import {reserveControlledSession,settleIsolatedFixture} from "../../src/modules/sessions/admission.server";
 import {protectPendingAdmission,issueControlledConnection,confirmControlledReady,endControlledSession,cleanupExpiredUnboundAdmissions} from "../../src/modules/sessions/connection.server";
 import {runStageWatchdog} from "../../src/modules/sessions/stage-worker.server";
 import {meetingTiming,pendingAdmissionAt} from "../../src/modules/sessions/meeting-clock";
@@ -23,7 +23,21 @@ import {defaultEndingPolicy} from "../../src/config/ending-policy";
 import {schedulerLedger} from "../../src/integrations/scheduler/accounting";
 const isolated=process.env.VERCEL_ENV==="preview"&&process.env.BALDBOSS_PREVIEW_ISOLATED==="1"&&process.env.BALDBOSS_RUN_DB_TESTS==="1"&&!!process.env.DATABASE_URL;
 it.skipIf(!isolated)("real isolated Neon admission, waiting expiry, one-shot setup, readiness and termination; mocked provider/scheduler only",async()=>{
- const db=getDatabase(),tag=randomUUID(),[g]=await db.select().from(appConfig).where(eq(appConfig.id,"global"));
+ const db=getDatabase(),tag=randomUUID();
+ // Recover only the known expired synthetic fixture from the old isolated run.
+ const [stale]=await db.select().from(sessions).where(eq(sessions.id,"1b285817-063c-478e-8e15-f70434c573e8"));
+ if(stale&&!stale.reconciledAt){
+  const [fixtureOwner]=await db.select().from(users).where(eq(users.id,stale.userId));
+  expect(stale.configSnapshot).toMatchObject({providerMode:"isolated-test"});
+  expect(stale.budgetPool).toBe("public");expect(stale.providerConnectionId).toBe("fixture-connection-cb4e7a0c-580b-41a3-a413-07607acd3255");
+  expect(fixtureOwner.clerkUserId).toBe("fixture-owner-cb4e7a0c-580b-41a3-a413-07607acd3255");
+  expect(stale.reservedSeconds).toBe(180);expect(stale.reservedCostMicrousd).toBe(180000n);
+  // The normal active transition rejects expired sessions. This is test-only recovery.
+  if(stale.status==="active"){const changed=await db.update(sessions).set({status:"ending",processingState:"finalizing",terminationReason:"expired_synthetic_fixture",rowVersion:stale.rowVersion+1}).where(and(eq(sessions.id,stale.id),eq(sessions.rowVersion,stale.rowVersion),eq(sessions.status,"active"))).returning();expect(changed).toHaveLength(1);}
+  await settleIsolatedFixture(stale.userId,stale.id,{seconds:0,cost:0n,closureConfirmed:true});
+  console.log("BALDBOSS_EXPIRED_SYNTHETIC_FIXTURE_RELEASED");
+ }
+ const [g]=await db.select().from(appConfig).where(eq(appConfig.id,"global"));
  const [seed]=await db.select().from(bosses).where(eq(bosses.id,"42adc270-2813-4785-a705-e758f44252bd"));expect(seed?.rubricVersionId).toBeTruthy();
  const [owner]=await db.insert(users).values({clerkUserId:"preconnect-fixture-"+tag,grantedSeconds:2000}).returning();
  const [boss]=await db.insert(bosses).values({slug:"preconnect-fixture-"+tag,displayName:"Preconnect synthetic",description:"Isolated fixture",specialization:"Test",napsterAgentId:"fixture-agent-"+tag,avatarRef:"fixture-avatar",personaInstructions:"Fixture persona",rubricVersionId:seed.rubricVersionId,researchConfig:{enabled:false,syncStatus:"matched",providerVoiceId:"fixture-voice"},meetingPolicyOverride:{...compactMeetingPolicy,endingPolicy:defaultEndingPolicy},status:"draft"}).returning();
@@ -65,4 +79,4 @@ it.skipIf(!isolated)("real isolated Neon admission, waiting expiry, one-shot set
   await db.update(bosses).set({status:"archived",archivedAt:new Date()}).where(eq(bosses.id,boss.id));
   await db.update(users).set({status:"deleted",deletedAt:new Date()}).where(eq(users.id,owner.id));
  }
-},120000);
+},180000);
