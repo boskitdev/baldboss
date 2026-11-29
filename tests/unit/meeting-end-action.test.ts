@@ -1,7 +1,7 @@
 import {expect,it,vi,beforeEach} from "vitest";
 const m=vi.hoisted(()=>({end:vi.fn(),recover:vi.fn(),after:vi.fn()}));
 vi.mock("@/common/server/auth",()=>({requireUser:async()=>({id:"owner"})}));
-vi.mock("@/modules/sessions/connection.server",()=>({endControlledSession:m.end,recoverClosedHistory:m.recover,prepareControlledConnection:vi.fn(),issueControlledConnection:vi.fn(),confirmControlledReady:vi.fn()}));
+vi.mock("@/modules/sessions/connection.server",()=>({endControlledSession:m.end,recoverClosedHistory:m.recover,protectPendingAdmission:vi.fn(),cleanupExpiredUnboundAdmissions:vi.fn(),issueControlledConnection:vi.fn(),confirmControlledReady:vi.fn()}));
 vi.mock("@/modules/sessions/admission.server",()=>({reserveControlledSession:vi.fn()}));
 vi.mock("@/modules/sessions/lifecycle.server",()=>({resolveUserChange:vi.fn(),freezePitch:vi.fn(),freezeRevision:vi.fn(),extendPitch:vi.fn()}));
 vi.mock("@/modules/sessions/execution-policy",()=>({stagingDeployment:()=>null}));
