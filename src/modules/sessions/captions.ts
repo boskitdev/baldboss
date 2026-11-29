@@ -7,7 +7,7 @@ function observeCaption(rows:Caption[],event:VoiceEvent,generation="current",now
  const speaker=event.speaker,id=event.providerItemId,talk=event.providerTalkId??(event.type==="speech"&&speaker==="boss"?id:undefined);
  const match=(c:Caption)=>c.speaker===speaker&&(c.generation??"current")===generation;
  const fresh=(c:Caption)=>now-(c.speechEndedAt??c.observedAt??now)<=TURN_MATCH_MS;
- const exact=rows.findIndex(c=>match(c)&&((id&&c.providerItemId===id&&(event.type!=="transcript"||c.contentIndex===event.contentIndex||c.contentIndex===undefined))||(talk&&c.providerTalkId===talk&&(event.type!=="transcript"||c.contentIndex===event.contentIndex||c.contentIndex===undefined))||(id&&c.providerTalkId===id&&(!c.providerItemId||c.providerItemId===id))));
+ const exact=rows.findIndex(c=>match(c)&&((id&&c.providerItemId===id&&(event.type!=="transcript"||c.contentIndex===event.contentIndex||c.contentIndex===undefined))||(talk&&c.providerTalkId===talk&&(event.type!=="transcript"||c.contentIndex===event.contentIndex||c.contentIndex===undefined))||(id&&c.providerTalkId===id&&(!c.providerItemId||c.providerItemId===id))||(event.type==="transcript"&&event.responseId&&c.responseId===event.responseId&&(!id||!c.providerItemId||id===c.providerItemId)&&(c.contentIndex===undefined||event.contentIndex===undefined||c.contentIndex===event.contentIndex))));
  const last=rows.length-1,adjacent=last>=0&&match(rows[last])&&fresh(rows[last])?last:-1;
  const patch=(i:number,v:Partial<Caption>)=>rows.map((c,n)=>n===i?{...c,...v}:c);
  const append=(v:Partial<Caption>,before=-1)=>{const sequence=Math.max(0,...rows.map(c=>c.sequence??0))+1;const next={key:generation+":"+sequence,speaker,text:"",state:"partial" as const,generation,sequence,observedAt:now,...v};return before<0?[...rows,next]:[...rows.slice(0,before),next,...rows.slice(before)];};
@@ -60,10 +60,11 @@ export function accumulateCaption(rows:Caption[],event:VoiceEvent,generation="cu
  // Only a pending, non-proactive Boss utterance is eligible for the missing
  // user-start fallback. A user starting to interrupt an audible answer is
  // not moved backwards; a late transcript without a speech marker may be.
+ if(changed.speaker==="user"&&event.type==="speech"&&event.state==="started"&&!changed.text){const candidate=list.slice(0,index).findLastIndex(c=>c.generation===generation&&c.speaker==="boss"&&c.provisional&&!c.speechStarted&&!c.interrupted);if(candidate>=0){list.splice(index,1);list.splice(candidate,0,changed);}}
  if(changed.speaker==="user"&&changed.text){
   const causal=list.findIndex(c=>c.generation===generation&&c.speaker==="boss"&&!!changed.providerItemId&&c.previousItemId===changed.providerItemId);
   const prior=list.slice(0,index).findLastIndex(c=>c.generation===generation&&c.speaker==="boss");
-  const candidate=causal>=0?causal:prior>=0&&list[prior].provisional&&!changed.speechStarted&&!list[prior].interrupted&&(!list[prior].speechEnded||now-(list[prior].speechEndedAt??0)<1000)?prior:-1;
+  const candidate=causal>=0?causal:prior>=0&&list[prior].provisional&&!changed.speechStarted&&!list[prior].interrupted&&now-(list[prior].speechEndedAt??list[prior].playbackStartedAt??list[prior].observedAt??now)<=TURN_MATCH_MS&&(!list[prior].speechEnded||now-(list[prior].speechEndedAt??0)<1000)?prior:-1;
   if(candidate>=0&&candidate<index){const boss=list[candidate];list[candidate]={...boss,provisional:false};list.splice(index,1);list.splice(candidate,0,changed);}
   else if(index>=0){const following=list[index+1];if(following?.speaker==="boss"&&following.provisional)list[index+1]={...following,provisional:false};}
  }

@@ -19,13 +19,13 @@ export function createSpeechCoordinator(){
    if(e.type!=="speech")return;
    if(e.speaker==="user"){userEvent=e.state==="started";userEventAt=now;if(userEvent){quietAt=null;terminal=null;}return;}
    const id=e.providerTalkId??e.providerItemId;
-   if(e.state==="preparing"||e.state==="started"){if(id&&id===lastEndedId)return;talkId=id??talkId;bossEventAt=now;preparing=e.state==="preparing";bossEvent=e.state==="started";terminal=null;commandAt=null;generatedAt=null;quietAt=null;if(operation?.state==="dispatched"&&e.state==="started")operation={...operation,state:"adjacent_playback",talkId:id};}
-   else if(!id||!talkId||id===talkId){bossEventAt=now;bossEvent=false;preparing=false;terminal=e.state==="canceled"?"interrupted":"completed";lastEndedId=id??talkId;lastEndedGeneratedId=generatedId;commandAt=null;generatedAt=null;quietAt=null;if(operation?.state==="adjacent_playback"&&id&&operation.talkId===id)operation={...operation,state:e.state==="canceled"?"canceled":"ended"};}
+   if(e.state==="preparing"||e.state==="started"){if(id&&id===lastEndedId)return;talkId=id??talkId;bossEventAt=now;preparing=e.state==="preparing";bossEvent=e.state==="started";terminal=null;commandAt=null;generatedAt=null;quietAt=null;if(operation?.state==="dispatched"&&e.state==="started")operation={...operation,state:"adjacent_playback",talkId:id};else if(operation?.state==="adjacent_playback"&&!operation.talkId&&id&&e.state==="started")operation={...operation,talkId:id};}
+   else if(!id||!talkId||id===talkId){bossEventAt=now;bossEvent=false;preparing=false;terminal=e.state==="canceled"?"interrupted":"completed";lastEndedId=id??talkId;lastEndedGeneratedId=generatedId;commandAt=null;generatedAt=null;quietAt=null;if(operation?.state==="adjacent_playback"&&(!id||!operation.talkId||operation.talkId===id))operation={...operation,state:e.state==="canceled"?"canceled":"ended"};}
   },
   sample(next:MediaObservation|null,now=Date.now()){
    const previous=media;media=next;
-   if(next?.bossTalking){commandAt=null;generatedAt=null;preparing=false;terminal=null;}if(next?.userTalking)terminal=null;
-   if(previous?.bossTalking&&!next?.bossTalking&&next){terminal=terminal??"completed";bossEvent=false;quietAt=null;}
+   if(next?.bossTalking){commandAt=null;generatedAt=null;preparing=false;terminal=null;if(!previous?.bossTalking&&operation?.state==="dispatched")operation={...operation,state:"adjacent_playback"};}if(next?.userTalking)terminal=null;
+   if(previous?.bossTalking&&!next?.bossTalking&&next){terminal=terminal??"completed";bossEvent=false;quietAt=null;if(operation?.state==="adjacent_playback")operation={...operation,state:terminal==="interrupted"?"canceled":"ended"};}
    const a=active(now);if(!next||a.user||a.boss||a.preparing)quietAt=null;else if(quietAt===null)quietAt=now;
    return next?{...next,userTalking:a.user,bossTalking:a.boss}:null;
   },
@@ -37,3 +37,5 @@ export function createSpeechCoordinator(){
   close(){media=null;commandAt=null;generatedAt=null;if(operation)operation={...operation,state:"superseded"};preparing=false;userEvent=false;bossEvent=false;quietAt=null;},
  };
 }
+
+export function isProactiveOperation(op:{scope:string;state:string}|null|undefined){return !!op&&["dispatched","adjacent_playback"].includes(op.state)&&/^(opening|extension|stage|processing):/.test(op.scope);}
