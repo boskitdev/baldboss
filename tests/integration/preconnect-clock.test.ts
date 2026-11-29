@@ -2,19 +2,20 @@ import {expect,it,vi} from "vitest";
 import {randomUUID} from "node:crypto";
 import {eq,and} from "drizzle-orm";
 vi.mock("server-only",()=>({}));
-const m=vi.hoisted(()=>({jobs:[] as {sessionId:string;generation:string;deadline:number;tickAt?:number}[],failTick:false,slowAgent:false,agent:null as any,provider:new Map<string,any>(),creates:0,closeCalls:0}));
+const m=vi.hoisted(()=>({jobs:[] as {sessionId:string;generation:string;deadline:number;tickAt?:number}[],failTick:false,slowAgent:false,agent:null as any,provider:new Map<string,any>(),creates:0,closeCalls:0,publicRelease:false,agentIds:[] as string[]}));
 vi.mock("../../src/modules/sessions/controlled-policy",async original=>({...await original<typeof import("../../src/modules/sessions/controlled-policy")>(),controlledReady:()=>true,readSupervised:()=>({mode:"evaluation"}),authorizedRegistryRevision:()=>true,supervisedSnapshotAllowed:()=>true}));
+vi.mock("../../src/modules/sessions/public-execution",async original=>{const x=await original<typeof import("../../src/modules/sessions/public-execution")>();return {...x,publicReleaseReady:(g:any)=>m.publicRelease&&g?.liveEnabled===true,executionAllowed:(g:any,u:any,s:any)=>s.budgetPool==="public"?m.publicRelease&&g.liveEnabled&&u.status==="active"&&x.isLiveNapster(s):x.executionAllowed(g,u,s)};});
 vi.mock("../../src/integrations/scheduler/qstash",async original=>({...await original<typeof import("../../src/integrations/scheduler/qstash")>(),scheduleDeadline:vi.fn(async(job:any)=>{m.jobs.push(job);if(m.failTick&&job.tickAt){m.failTick=false;throw Error("fixture publish failure");}return "fixture-"+randomUUID();})}));
 vi.mock("../../src/integrations/napster/client.server",()=>({getNapsterReadClient:()=>({
  listSessions:async()=>({items:[...m.provider.values()],totalCount:m.provider.size}),
  getAgent:async()=>{if(m.slowAgent){m.slowAgent=false;vi.setSystemTime(Date.now()+31000);}return m.agent;},
- createConnection:async(_agent:string,session:string)=>{m.creates++;const id="fixture-watchdog-"+randomUUID();m.provider.set(id,{id,status:"started",startedAt:Math.floor(Date.now()/1000),tags:{baldbossSession:session}});return {token:"fixture",connection:{id}};},
+ createConnection:async(_agent:string,session:string)=>{m.creates++;m.agentIds.push(_agent);const id="fixture-watchdog-"+randomUUID();m.provider.set(id,{id,status:"started",startedAt:Math.floor(Date.now()/1000),tags:{baldbossSession:session}});return {token:"fixture",connection:{id}};},
  getSession:async(id:string)=>m.provider.get(id),
  terminateAndInspect:async(id:string)=>{m.closeCalls++;const p=m.provider.get(id);if(!p)throw Error("fixture missing");const closed={...p,status:"closed",closedAt:Math.floor(Date.now()/1000),cost:0};m.provider.set(id,closed);return closed;}
 })}));
 import {getDatabase} from "../../src/integrations/database/client.server";
 import {appConfig,bosses,users,sessions,usageLedger} from "../../src/integrations/database/schema";
-import {reserveControlledSession,settleIsolatedFixture} from "../../src/modules/sessions/admission.server";
+import {admitSession,reserveControlledSession,settleIsolatedFixture} from "../../src/modules/sessions/admission.server";
 import {protectPendingAdmission,issueControlledConnection,confirmControlledReady,endControlledSession,cleanupExpiredUnboundAdmissions} from "../../src/modules/sessions/connection.server";
 import {runStageWatchdog} from "../../src/modules/sessions/stage-worker.server";
 import {meetingTiming,pendingAdmissionAt} from "../../src/modules/sessions/meeting-clock";
@@ -71,11 +72,21 @@ it.skipIf(!isolated)("real isolated Neon admission, waiting expiry, one-shot set
   const failed=await begin();m.failTick=true;await expect(issueControlledConnection(owner.id,failed.id)).rejects.toThrow("Independent deadline unavailable");await verifyReleased(failed.id,"schedule_failed");expect(m.creates).toBe(1);
   const slow=await begin();m.slowAgent=true;await expect(issueControlledConnection(owner.id,slow.id)).rejects.toThrow();expect(m.creates).toBe(1);const slowState=await read(slow.id);vi.setSystemTime(Date.parse(meetingTiming(slowState.contextState)!.setupDeadlineAt)+1000);await runStageWatchdog({...job(slowState),tickAt:Math.ceil(Date.parse(meetingTiming(slowState.contextState)!.setupDeadlineAt)/1000)});await verifyReleased(slow.id,"setup_deadline");
   const timed=await begin();await issueControlledConnection(owner.id,timed.id);const timedBound=await read(timed.id),setupAt=Date.parse(meetingTiming(timedBound.contextState)!.setupDeadlineAt);vi.setSystemTime(setupAt+1000);await runStageWatchdog({...job(timedBound),tickAt:Math.ceil(setupAt/1000)});await verifyReleased(timed.id,"setup_deadline");expect(m.creates).toBe(2);
+  const input={bossId:boss.id,admissionKey:randomUUID()};
+  await expect(admitSession(owner.id,input)).rejects.toThrow("provider safety gate");
+  await db.update(bosses).set({status:"published",researchConfig:{enabled:false,syncStatus:"matched",verifiedMapping:true,providerVoiceId:"fixture-voice"}}).where(eq(bosses.id,boss.id));
+  await db.update(appConfig).set({liveEnabled:true,publicBudgetMicrousd:g.publicChargedMicrousd+10_000_000n,usagePolicy:{...g.usagePolicy as object,schedulerAccounting:initial,controlledTestEnabled:false}}).where(eq(appConfig.id,"global"));
+  vi.stubEnv("BALDBOSS_PUBLIC_RESERVATION_POLICY",JSON.stringify({minimumStartSeconds:60,finalizationReserveSeconds:15,reserveSeconds:225,costMicrousdPerSecond:2000,billingGranularitySeconds:1,maxConcurrent:1}));m.publicRelease=true;
+  const pub=await admitSession(owner.id,input);ids.push(pub.id);expect(pub.budgetPool).toBe("public");expect(pub.bossId).toBe(boss.id);expect(pub.configSnapshot).toMatchObject({executionMode:"public",providerMode:"napster"});expect((await admitSession(owner.id,input)).id).toBe(pub.id);expect(m.creates).toBe(2);
+  await protectPendingAdmission(owner.id,pub.id);await expect(issueControlledConnection(randomUUID(),pub.id)).rejects.toThrow();expect(m.creates).toBe(2);
+  await issueControlledConnection(owner.id,pub.id);expect(m.agentIds.at(-1)).toBe(boss.napsterAgentId);expect(m.creates).toBe(3);const publicBound=await read(pub.id);
+  await confirmControlledReady(owner.id,pub.id,publicBound.providerConnectionId!,"completed");expect((await read(pub.id)).status).toBe("active");
+  vi.setSystemTime(Date.now()+10000);await endControlledSession(pub.id,"user_requested",owner.id);const settledPublic=await read(pub.id);expect(settledPublic.status).toBe("completed");expect(settledPublic.reservedCostMicrousd).toBe(0n);expect(settledPublic.chargedCostMicrousd).toBe(0n);const [afterPublic]=await db.select().from(appConfig).where(eq(appConfig.id,"global"));expect(afterPublic.publicReservedMicrousd).toBe(g.publicReservedMicrousd);expect(afterPublic.reserveReservedMicrousd).toBe(g.reserveReservedMicrousd);console.log("BALDBOSS_PUBLIC_FIXTURE_VERIFIED exact-selected-agent; idempotent; cross-owner-denied; public-ledger; independently-scheduled; mocked-provider");
   console.log("BALDBOSS_PRECONNECT_DB_VERIFIED "+JSON.stringify({admissionWaitMs:24000,setupWindowMs:40000,readyOffsetMs:44000,duplicateConnects:1,oldExpiryNoop:true,abandonedReleased:true,scheduleFailureReleased:true,slowPreflightNoProvider:true,setupTimeoutNoUserCharge:true,outerStopUserSeconds:done.consumedSeconds}));
  }finally{
   for(const id of ids){try{const s=await read(id);if(!s.reconciledAt)await endControlledSession(id,"fixture_cleanup",owner.id);}catch{/* failure remains visible to isolated preflight */}}
   vi.useRealTimers();vi.unstubAllEnvs();
-  await db.update(appConfig).set({usagePolicy:g.usagePolicy}).where(eq(appConfig.id,"global"));
+  await db.update(appConfig).set({usagePolicy:g.usagePolicy,liveEnabled:g.liveEnabled,publicBudgetMicrousd:g.publicBudgetMicrousd}).where(eq(appConfig.id,"global"));
   await db.update(bosses).set({status:"archived",archivedAt:new Date()}).where(eq(bosses.id,boss.id));
   await db.update(users).set({status:"deleted",deletedAt:new Date()}).where(eq(users.id,owner.id));
  }

@@ -1,4 +1,6 @@
 import {expect,it,vi,beforeEach} from "vitest";
+vi.mock("server-only",()=>({}));
+vi.mock("@/integrations/database/client.server",()=>({getDatabase:vi.fn()}));
 const m=vi.hoisted(()=>({end:vi.fn(),recover:vi.fn(),after:vi.fn()}));
 vi.mock("@/common/server/auth",()=>({requireUser:async()=>({id:"owner"})}));
 vi.mock("@/modules/sessions/connection.server",()=>({endControlledSession:m.end,recoverClosedHistory:m.recover,protectPendingAdmission:vi.fn(),cleanupExpiredUnboundAdmissions:vi.fn(),issueControlledConnection:vi.fn(),confirmControlledReady:vi.fn()}));
