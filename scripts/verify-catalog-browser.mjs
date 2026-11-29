@@ -25,7 +25,7 @@ try{
  "@/app/(protected)/meeting/actions":'export async function startMeeting(){throw Error("Fixture has no admission")}',
  "@touchcastllc/napster-companion-api":'export default {}'
  };
- const bundle=await build({entryPoints:["tests/browser/catalog-fixture.tsx"],bundle:true,write:false,format:"iife",jsx:"automatic",define:{"process.env.NODE_ENV":'"production"'},plugins:[{name:"fixture-framework-boundaries",setup(b){b.onResolve({filter:/.*/},args=>Object.hasOwn(stubs,args.path)?{path:args.path,namespace:"fixture-stub"}:undefined);b.onLoad({filter:/.*/,namespace:"fixture-stub"},args=>({contents:stubs[args.path],loader:"jsx"}));}}]});
+ const bundle=await build({entryPoints:["tests/browser/catalog-fixture.tsx"],bundle:true,write:false,format:"iife",jsx:"automatic",define:{"process.env.NODE_ENV":'"production"'},plugins:[{name:"fixture-framework-boundaries",setup(b){b.onResolve({filter:/.*/},args=>Object.hasOwn(stubs,args.path)?{path:args.path,namespace:"fixture-stub"}:undefined);b.onLoad({filter:/.*/,namespace:"fixture-stub"},args=>({contents:stubs[args.path],loader:"jsx",resolveDir:process.cwd()}));}}]});
  const css=(await postcss([tailwind({base:process.cwd()})]).process(readFileSync("src/app/globals.css","utf8"),{from:resolve("src/app/globals.css")})).css;
  browser=await puppeteer.launch({headless:true,args:chromium.args,executablePath:await chromium.executablePath(),env:process.env});mkdirSync("public/verification",{recursive:true});
  for(const [width,height] of [[1440,900],[1280,800],[390,844],[375,667]]){
