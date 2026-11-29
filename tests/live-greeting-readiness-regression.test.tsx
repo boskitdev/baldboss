@@ -1,7 +1,7 @@
 import {describe,it,expect} from "vitest";
 import {renderToStaticMarkup} from "react-dom/server";
 import {accumulateCaption,activeBossCaption,visibleConversation,type Caption} from "@/modules/sessions/captions";
-import {normalizeVoiceEvent,voiceMetadataKind} from "@/integrations/napster/events";
+import {normalizeVoiceEvent,voiceMetadataKind,voiceEnvelopeKind} from "@/integrations/napster/events";
 import {createOpeningOperation} from "@/modules/sessions/voice-orchestration";
 import {createReadinessConfirmation} from "@/modules/sessions/readiness";
 import {ConversationPanel} from "@/modules/sessions/components/meeting-workspace";
