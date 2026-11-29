@@ -4,10 +4,11 @@ import {randomUUID} from "node:crypto";
 import {and,eq,inArray} from "drizzle-orm";
 import {z} from "zod";
 import {withDatabase} from "@/integrations/database/transaction.server";
-import {appConfig,sessions,users,usageLedger,sessionMessages,sessionEvents,auditLogs} from "@/integrations/database/schema";
+import {appConfig,sessions,users,usageLedger,sessionMessages,sessionEvents,auditLogs,proposalRevisions} from "@/integrations/database/schema";
 import {getNapsterReadClient} from "@/integrations/napster/client.server";
 import {verifyClearProviderInventory} from "@/integrations/napster/inventory";
 import {planFinalHistory} from "./final-history";
+import {recoverPitch,pitchRecoveryBounds} from "./pitch-recovery";
 import {NapsterError} from "@/integrations/napster/rest-core";
 import {verifiedSettlement,sessionSchema} from "@/integrations/napster/contracts";
 import {deadlineJob,stageBoundaryJob,schedulerPublishDiagnostic,type DeadlineJob} from "@/integrations/scheduler/qstash";
@@ -179,12 +180,15 @@ export async function endControlledSession(id:string,reason:string,owner?:string
  try{
  if(!connection&&(!claim.p.success||["waiting","scheduling"].includes(claim.p.data.phase))){await settle(id,null,0,0n,null);return {resolved:true};}
  if(!connection){connection=await findOrphan(id);const recovered=connection;await withDatabase(db=>db.transaction(async tx=>{const {s}=await locked(tx,id);if(s.providerConnectionId&&s.providerConnectionId!==recovered||s.reconciledAt)throw Error("Orphan binding conflict");await tx.update(sessions).set({providerConnectionId:recovered,providerSessionId:recovered}).where(eq(sessions.id,id));}));}
+ console.info("BALDBOSS_TERMINATION_INITIATOR",JSON.stringify({sessionId:id,reason,stage:claim.s.currentStage,processing:claim.s.processingState,stageTick:stageGuard?.tickAt??null,absoluteJob:!!job}));
  const observed=await getNapsterReadClient().terminateAndInspect(connection);
- console.info("BALDBOSS_PROVIDER_CLOSURE_OBSERVED",JSON.stringify({sessionId:id,status:observed.status,tagMatches:observed.tags?.baldbossSession===id,tagPresent:observed.tags?.baldbossSession!==undefined,hasCost:typeof observed.cost==="number",hasStartedAt:!!observed.startedAt,hasClosedAt:!!observed.closedAt}));
+ console.info("BALDBOSS_PROVIDER_CLOSURE_OBSERVED",JSON.stringify({sessionId:id,status:observed.status,tagMatches:observed.tags?.baldbossSession===id,tagPresent:observed.tags?.baldbossSession!==undefined,hasCost:typeof observed.cost==="number",hasStartedAt:!!observed.startedAt,hasClosedAt:!!observed.closedAt,closeReason:observed.closeReason?.match(/^[a-zA-Z0-9_-]{1,80}$/)?.[0]??null,closedAt:observed.closedAt??null}));
  const evidence=verifiedSettlement(observed,connection,id);if(!evidence)throw Error("Provider closure or duration unresolved");
  if((claim.s.configSnapshot as {supervisedMode?:unknown}).supervisedMode)await assertProviderInventoryClear(connection);
  const p=reservationPolicy.parse((claim.s.configSnapshot as {reservationPolicy:unknown}).reservationPolicy);
  const seconds=evidence.startedAt!==null?Math.ceil((evidence.closedAt-evidence.startedAt)/p.billingGranularitySeconds)*p.billingGranularitySeconds:0,cost=BigInt(Math.ceil(evidence.cost*1000000));
+ // Recover an incomplete private proposal before immutable report publication; never resume a closed provider.
+ if(claim.s.currentStage==="pitch")try{await withDatabase(db=>db.transaction(async tx=>{const {s}=await locked(tx,id);if(s.status!=="ending"||s.providerConnectionId!==connection||s.reconciledAt)return;const [existing]=await tx.select({id:proposalRevisions.id}).from(proposalRevisions).where(and(eq(proposalRevisions.sessionId,id),eq(proposalRevisions.revisionNo,0)));if(existing)return;const c=s.contextState as {pitchCandidate?:unknown;pitchObservations?:{text:string;receivedAt:number}[]};const recovered=recoverPitch({...pitchRecoveryBounds(s,evidence.closedAt*1000),candidate:c.pitchCandidate,brief:s.initialBrief,providerTurns:observed.conversation?.items,browserTurns:c.pitchObservations});if(!recovered)return;await tx.insert(proposalRevisions).values({sessionId:id,revisionNo:0,kind:"original",content:recovered.proposal,summary:recovered.proposal.summary,frozenAt:new Date(),timelineCutoff:s.nextTimelineSequence-1n});await tx.update(sessions).set({contextState:{...s.contextState as object,pitchRecovery:{source:recovered.source,privateCapture:recovered.privateCapture,turnCount:recovered.turnCount},pitchCapturePending:false}}).where(eq(sessions.id,id));await tx.insert(auditLogs).values({actorType:"system",action:"closed-pitch-recovered",resourceType:"session",resourceId:id,outcome:"success",redactedChanges:{source:recovered.source,turnCount:recovered.turnCount}});}));}catch{console.warn("BALDBOSS_CLOSED_PITCH_RECOVERY_UNAVAILABLE",{sessionId:id});}
  // Preserve a partial report without blocking settlement if the evaluation was interrupted.
  try{await finalizeReport(claim.s.userId,id);}catch{/* report remains unavailable */}
  await settle(id,connection,seconds,cost,new Date(evidence.closedAt*1000),observed);
