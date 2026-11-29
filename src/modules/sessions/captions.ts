@@ -80,7 +80,7 @@ export function provisionalConversation(rows:Caption[],now=Date.now()){const vis
 export function activeBossCaption(rows:Caption[],bossTalking:boolean,now:number,wordsPerMinute=150){
  if(!bossTalking)return undefined;
  const active=rows.findLast(c=>c.speaker==="boss"&&c.speechStarted);
- if(!active||active.speechEnded||active.interrupted||!active.text)return undefined;
+ if(!active||active.speechEnded||active.interrupted||!active.text||rows.some(c=>c.interrupted&&c.generation===active.generation&&((active.providerTalkId&&c.providerTalkId===active.providerTalkId)||(active.responseId&&c.responseId===active.responseId))))return undefined;
  const words=active.text.trim().split(/\s+/),elapsed=Math.max(0,now-(active.playbackStartedAt??active.observedAt??now));
  const phraseWords=6,offset=Math.min(Math.max(0,Math.floor((words.length-1)/phraseWords)*phraseWords),Math.floor(elapsed/(60000*phraseWords/Math.max(90,Math.min(220,wordsPerMinute))))*phraseWords);
  const text=words.slice(offset,offset+phraseWords).join(" ");
