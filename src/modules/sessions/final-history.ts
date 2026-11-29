@@ -17,3 +17,6 @@ export function planFinalHistory(connectionId:string,items:Item[],started:number
   return {id,stage,at,speaker:i.role==="agent"?"boss" as const:"user" as const,text:i.text,index,providerItemId:i.providerItemId,interrupted:i.interrupted??false};
  });
 }
+
+export function isOpeningHistory(at:Date,activeStart:Date|null,providerStart:Date|null){if(!activeStart||!providerStart)return false;const t=at.getTime(),a=activeStart.getTime(),p=providerStart.getTime();return Number.isFinite(t)&&Number.isFinite(a)&&Number.isFinite(p)&&t>=p&&t+(t%1000===0?1000:1)<=a;}
+export function captureUserTurns(items:Item[],providerStart:number,activeStart:number,boundary:number){if(!Number.isFinite(providerStart)||!Number.isFinite(activeStart)||!Number.isFinite(boundary)||providerStart>activeStart||activeStart>boundary)return [];return items.filter(i=>i.role==="user"&&i.timestamp>=providerStart&&i.timestamp<=boundary+2).slice(-10).map(i=>({text:i.text.slice(0,1000),opening:i.timestamp<activeStart,late:i.timestamp>boundary}));}
