@@ -18,9 +18,10 @@ button:disabled, select:disabled, input:is([type="button"],[type="submit"],[type
 /* This class is assigned only to BaldBoss's inline SDK instance. */
 .baldboss-sdk-root:not([data-boss-player] .baldboss-sdk-root) { visibility: hidden !important; pointer-events: none !important; }
 
-/* Catalog cards use real static portraits, never live SDK mounts. */
-.boss-card{transition:transform .25s ease,border-color .25s ease;animation:boss-enter .45s both;animation-delay:calc(var(--card-index)*65ms)}
-.boss-card:hover,.boss-card:focus-visible{z-index:10;transform:translateY(-5px) scale(1.025)}
+/* Catalog cards: layout, entrance and hover use separate transform properties. */
+.boss-lineup{isolation:isolate;padding:4px 5px 10px}
+.boss-card{--rest-angle:0deg;--lift:0px;--zoom:1;transform:translateY(var(--lift)) rotate(var(--rest-angle)) scale(var(--zoom));transition:transform .36s cubic-bezier(.2,.75,.25,1),border-color .36s ease,box-shadow .36s ease;animation:boss-enter .45s both;animation-delay:calc(var(--card-index)*45ms)}
+.boss-card:hover,.boss-card:focus-visible{--lift:-7px;--zoom:1.03;z-index:10;border-color:#facc15;box-shadow:0 12px 24px #0006}
 @keyframes boss-enter{from{opacity:0;translate:0 12px}to{opacity:1;translate:0 0}}
-@media(min-width:1024px){.boss-lineup-five{grid-template-columns:repeat(6,minmax(0,1fr));gap:12px;padding:12px 0 4px}.boss-lineup-five .boss-card{grid-column:span 2}.boss-lineup-five .boss-card:first-child{grid-column:3/span 2;grid-row:1/span 2;align-self:center;z-index:3;transform:scale(1.11);border-color:#eab308}.boss-lineup-five .boss-card:nth-child(2){grid-column:1/span 2;grid-row:1;transform:translateX(7px) rotate(-2deg)}.boss-lineup-five .boss-card:nth-child(3){grid-column:5/span 2;grid-row:1;transform:translateX(-7px) rotate(2deg)}.boss-lineup-five .boss-card:nth-child(4){grid-column:1/span 2;grid-row:2;transform:translateX(7px) rotate(1deg)}.boss-lineup-five .boss-card:nth-child(5){grid-column:5/span 2;grid-row:2;transform:translateX(-7px) rotate(-1deg)}.boss-lineup-five .boss-card:hover,.boss-lineup-five .boss-card:focus-visible{z-index:10;transform:translateY(-5px) scale(1.08)}}
-@media(prefers-reduced-motion:reduce){.boss-card{animation:none;transition:none}.boss-card:hover,.boss-card:focus-visible{transform:none}}
+@media(min-width:1024px){.boss-lineup{gap:10px}.boss-lineup .boss-card:nth-child(3n+1){--rest-angle:-1.25deg}.boss-lineup .boss-card:nth-child(3n){--rest-angle:1.25deg}}
+@media(prefers-reduced-motion:reduce){.boss-card{animation:none;transition:none}.boss-card:hover,.boss-card:focus-visible{--lift:0px;--zoom:1}}

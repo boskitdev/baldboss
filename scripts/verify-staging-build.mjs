@@ -86,6 +86,7 @@ if(["invalid_history","not_available"].includes(known.history_status)){const imp
 
 const maintained=spawnSync(process.execPath,["--conditions=react-server","--import","tsx","scripts/maintain-meeting-runtime.ts"],{stdio:"inherit",env:e,timeout:120000});
 if(maintained.status!==0)throw Error("Runtime configuration maintenance failed");
+const brian=spawnSync(process.execPath,["--conditions=react-server","--import","tsx","scripts/provision-brian-dole.ts"],{stdio:"inherit",env:e,timeout:180000});if(brian.status!==0)throw Error("Brian provisioning incomplete");
 const lineup=spawnSync(process.execPath,["--conditions=react-server","--import","tsx","scripts/refresh-launch-catalog.ts"],{stdio:"inherit",env:e,timeout:180000});if(lineup.status!==0)throw Error("Catalog asset verification incomplete");
 const catalogBrowser=spawnSync(process.execPath,["scripts/verify-catalog-browser.mjs","--real"],{stdio:"inherit",env:{PATH:e.PATH,HOME:e.HOME,TMPDIR:e.TMPDIR??"/tmp"},timeout:120000});if(catalogBrowser.status!==0)throw Error("Real catalog browser verification failed");
 
