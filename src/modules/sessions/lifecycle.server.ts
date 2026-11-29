@@ -66,7 +66,7 @@ export async function freezePitch(owner:string,id:string,version:number,key:stri
 }
 export async function enterImprovement(owner:string,id:string,version:number,key:string){
  const result=await withDatabase(db=>db.transaction(async tx=>{const s=await locked(tx,owner,id,version,key);if(s.currentStage!=="pitch"||s.processingState!=="initial_assessment")throw Error("Illegal stage");
- const [a]=await tx.select().from(assessments).where(and(eq(assessments.sessionId,id),eq(assessments.phase,"initial")));if(!a?.finalizedAt||!(a.status==="complete"||a.status==="partial"&&a.coverageBps>0))throw Error("Meaningful finalized initial assessment required");
+ const [a]=await tx.select().from(assessments).where(and(eq(assessments.sessionId,id),eq(assessments.phase,"initial")));if(!a?.finalizedAt||!(a.status==="complete"||a.status==="partial"))throw Error("Finalized initial assessment required");
  const p=snapshot(s),grace=pinnedSpeechGrace(s.configSnapshot),now=Date.now(),mandatory=p.reservationPolicy.finalizationReserveSeconds+p.meetingPolicy.verdictSeconds+p.meetingPolicy.assessmentHardTimeoutSeconds+(endingPolicy(s.configSnapshot)?.decisionSeconds??0)+grace;
  const until=grace?protectedSpeechDeadline(now,p.meetingPolicy.improvementSeconds,grace,activeLimit(s).getTime(),mandatory):deadline(s,p.meetingPolicy.improvementSeconds,true).getTime();
  if(until<=now)throw Error("No protected improvement window");

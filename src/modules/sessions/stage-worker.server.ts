@@ -46,7 +46,7 @@ export async function runStageWatchdog(job:DeadlineJob){
   if(s.processingState==="initial_assessment"){
    const capture=s.contextState as {pitchCapturePending?:boolean;pitchCaptureDeadlineAt?:string;pitchCandidate?:unknown};if(capture.pitchCapturePending&&capture.pitchCaptureDeadlineAt&&Date.parse(capture.pitchCaptureDeadlineAt)<=now){const candidate=proposalSchema.safeParse(capture.pitchCandidate??{summary:s.initialBrief??"",fields:{}});if(candidate.success&&s.processingDeadlineAt&&s.processingDeadlineAt.getTime()>now+1000){await freezePitch(s.userId,s.id,s.rowVersion,key,candidate.data,true);return;}await endControlledSession(s.id,"pitch_capture_timeout",undefined,undefined,job);return;}
    const [a]=await db.select().from(assessments).where(and(eq(assessments.sessionId,s.id),eq(assessments.phase,"initial")));
-   if(a?.finalizedAt&&(a.status==="complete"||a.status==="partial"&&a.coverageBps>0)&&now<reserveAt)await enterImprovement(s.userId,s.id,s.rowVersion,key);
+   if(a?.finalizedAt&&(a.status==="complete"||a.status==="partial")&&now<reserveAt)await enterImprovement(s.userId,s.id,s.rowVersion,key);
    else if(now>=reserveAt||(s.processingDeadlineAt?.getTime()??Infinity)<=now){await endControlledSession(s.id,(s.contextState as {pitchCapturePending?:boolean}).pitchCapturePending?"pitch_capture_timeout":"initial_assessment_incomplete",undefined,undefined,job);return;}
   }else if(s.processingState==="final_assessment"){
    const [a]=await db.select().from(assessments).where(and(eq(assessments.sessionId,s.id),eq(assessments.phase,"final")));
