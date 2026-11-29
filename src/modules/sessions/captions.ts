@@ -16,6 +16,8 @@ function observeCaption(rows:Caption[],event:VoiceEvent,generation="current",now
   if(event.state==="started"||event.state==="preparing"){
    const start=event.state==="started",v:Partial<Caption>={...(start?{speechStarted:true,playbackStartedAt:now}:{prepared:true}),...(event.sentenceIndex!==undefined?{sentenceIndex:event.sentenceIndex}:{}),...(event.proactive?{proactive:true}:{}),...(event.observation==="getter"?{getterObserved:true}:{}),...(talk?{providerTalkId:talk}:id?{providerItemId:id}:{})};
    if(exact>=0)return patch(exact,{...v,...(rows[exact].playbackStartedAt!==undefined?{playbackStartedAt:rows[exact].playbackStartedAt}:{}),...(rows[exact].speechEnded?{speechEnded:true}:{})});
+   // Getter notifications confirm an already observed open turn even if the other speaker interleaved. They carry no new identity.
+   if(start&&event.observation==="getter"&&!id&&!talk&&unique(c=>c.speechStarted===true&&!c.speechEnded&&!c.interrupted)>=0)return rows;
    if(speaker==="user"&&!id&&adjacent>=0&&rows[adjacent].state==="partial"&&event.observation!=="getter")return rows;
    const open=unique(c=>!rows.slice(rows.indexOf(c)+1).some(x=>x.speaker==="user"&&(x.text||x.speechStarted))&&!c.speechEnded&&(!c.speechStarted||c.getterObserved===true)&&(!talk||!c.providerTalkId)&&(!id||speaker==="boss"||!c.providerItemId));
    if(open>=0)return patch(open,{...v,...(rows[open].playbackStartedAt!==undefined?{playbackStartedAt:rows[open].playbackStartedAt}:{})});

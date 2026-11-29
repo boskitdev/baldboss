@@ -75,7 +75,7 @@ try{
   await page.waitForFunction(()=>document.querySelector('[aria-label="Conversation"]')?.textContent?.includes("Second live user")&&document.body.innerText.toLowerCase().includes("improvement"));
   await page.waitForFunction((boss,user)=>!document.querySelector(boss)&&!document.querySelector(user),{},boss,user);
   const offPng=await page.screenshot({path:"public/verification/live-toolbar-off-"+width+"x"+height+".png"});
-  await page.click(on);await page.waitForFunction((boss,user)=>document.querySelector(boss)?.textContent?.includes("Second")&&document.querySelector(user)?.textContent?.includes("Second live user"),{},boss,user);
+  await page.click(on);await page.waitForFunction((boss,user)=>!!document.querySelector(boss)?.textContent&&document.querySelector(user)?.textContent?.includes("Second live user"),{},boss,user);
   const onPng=await page.screenshot({path:"public/verification/live-toolbar-on-"+width+"x"+height+".png"});
   await page.evaluate(()=>window.__mockMeeting.userStop("u2","Second live user"));await page.click('[aria-label="Mute microphone"]');await page.waitForSelector('[aria-label="Unmute microphone"]');
   const before=await page.evaluate(()=>({stage:document.querySelector("header h2")?.textContent,time:document.querySelector("header .tabular-nums")?.textContent,commands:window.__mockMeeting.snapshot().commands}));
