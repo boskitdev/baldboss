@@ -102,6 +102,7 @@ const maintained=spawnSync(process.execPath,["--conditions=react-server","--impo
 if(maintained.status!==0)throw Error("Runtime configuration maintenance failed");
 const brian=spawnSync(process.execPath,["--conditions=react-server","--import","tsx","scripts/provision-brian-dole.ts"],{stdio:"inherit",env:e,timeout:180000});if(brian.status!==0)throw Error("Brian provisioning incomplete");
 const lineup=spawnSync(process.execPath,["--conditions=react-server","--import","tsx","scripts/refresh-launch-catalog.ts"],{stdio:"inherit",env:e,timeout:180000});if(lineup.status!==0)throw Error("Catalog asset verification incomplete");
+const meetingBrowser=spawnSync(process.execPath,["scripts/verify-meeting-browser.mjs"],{stdio:"inherit",env:{PATH:e.PATH,HOME:e.HOME,TMPDIR:e.TMPDIR??"/tmp"},timeout:180000});if(meetingBrowser.status!==0)throw Error("Meeting browser verification failed");
 const catalogBrowser=spawnSync(process.execPath,["scripts/verify-catalog-browser.mjs","--real"],{stdio:"inherit",env:{PATH:e.PATH,HOME:e.HOME,TMPDIR:e.TMPDIR??"/tmp"},timeout:120000});if(catalogBrowser.status!==0)throw Error("Real catalog browser verification failed");
 
 const q=new URL(e.QSTASH_URL??"https://qstash.upstash.io");if(q.protocol!=="https:"||!/^qstash(?:-[a-z0-9-]+)?\.upstash\.io$/.test(q.hostname)||q.username||q.password||q.port||q.search||q.hash||q.pathname!=="/")throw Error("Invalid scheduler origin");

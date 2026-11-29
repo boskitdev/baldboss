@@ -86,3 +86,8 @@ export function activeBossCaption(rows:Caption[],bossTalking:boolean,now:number,
  const text=words.slice(offset,offset+phraseWords).join(" ");
  return {...active,text:text+(offset+phraseWords<words.length?" …":"")};
 }
+
+// Presentation-only: only the latest user utterance, not old completed turns.
+export function activeUserCaption(rows:Caption[],userTalking:boolean,now:number){const current=rows.findLast(c=>c.speaker==="user");if(!current)return undefined;if(userTalking)return current.speechStarted&&!current.speechEnded?current:undefined;return current.state==="completed"&&now-(current.speechEndedAt??current.observedAt??0)<=3000?current:undefined;}
+// Mark only the exact playback observed at request time; preserve canonical order and text.
+export function interruptCaption(rows:Caption[],key:string|undefined,now=Date.now()){if(!key)return rows;return rows.map(c=>c.key===key&&c.speaker==="boss"?{...c,interrupted:true,speechEnded:true,speechEndedAt:c.speechEndedAt??now,interruptionReason:"manual_interrupt",state:c.state==="completed"?"completed" as const:"observed_end" as const}:c);}

@@ -32,6 +32,8 @@ export function createSpeechCoordinator(){
   activity(now=Date.now()):SpeechActivity{if(!media)return "unknown";const a=active(now);return a.user&&a.boss?"both":a.user?"user":a.boss?"boss":a.preparing?"preparing":terminal??"idle";},
   canTrigger(now=Date.now(),quietMs=1000){const a=active(now);return !!media&&!a.user&&!a.boss&&!a.preparing&&quietAt!==null&&now-quietAt>=quietMs;},
   beginCommand(now=Date.now(),scope="application"){if(!this.canTrigger(now,0))return false;if(operation&&(operation.state==="dispatched"||operation.state==="adjacent_playback"))operation={...operation,state:"superseded"};operation={id:++operationSequence,scope,state:"dispatched",sentAt:now};commandAt=now;quietAt=null;terminal=null;return true;},
+  activeTalkId:()=>talkId,
+  cancelPlayback(now=Date.now()){terminal="interrupted";bossEvent=false;preparing=false;commandAt=null;generatedAt=null;lastEndedId=talkId;lastEndedGeneratedId=generatedId;quietAt=now;if(operation&&(operation.state==="dispatched"||operation.state==="adjacent_playback"))operation={...operation,state:"canceled"};},
   operation:()=>operation?{...operation}:null,
   commandFailed(){commandAt=null;if(operation?.state==="dispatched")operation={...operation,state:"canceled"};},
   close(){media=null;commandAt=null;generatedAt=null;if(operation)operation={...operation,state:"superseded"};preparing=false;userEvent=false;bossEvent=false;quietAt=null;},
