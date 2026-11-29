@@ -13,3 +13,5 @@ it("rejects gaps and executable verdict configuration",()=>{expect(()=>verdictRu
 it("applies explicit accepted changes without altering original",()=>{const original={summary:"old",fields:{price:"10"}};expect(applyAcceptedChanges(original,[{fieldKey:"price",beforeValue:"10",afterValue:"20"}]).fields.price).toBe("20");expect(original.fields.price).toBe("10");expect(()=>applyAcceptedChanges(original,[{fieldKey:"price",beforeValue:"5",afterValue:"20"}])).toThrow()});
 
 it("includes high-weight material uncertainty in improvement priority without assigning it zero points",()=>{const r=run([60,null]);expect(r.items[1].score).toBeNull();expect(r.score).toBeNull();expect(r.priority).toEqual([items[1].id]);});
+
+it("keeps every zero-coverage criterion unknown and still prioritizes an actionable gap",()=>{const r=run([null,null]);expect(r).toMatchObject({status:"partial",coverageBps:0,score:null,verdict:null});expect(r.items.every(i=>i.score===null)).toBe(true);expect(r.priority).toEqual([items[1].id]);});
