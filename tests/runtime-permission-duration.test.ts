@@ -41,5 +41,7 @@ it("holds Pitch tools during extension decisions and aligns challenge research w
 });
 it("discloses the compact profile's actual optional time limitations",()=>{
  const d=effectiveDuration({...compactMeetingPolicy,endingPolicy:defaultEndingPolicy},activeReservation("evaluation"));
- expect(d).toMatchObject({target:150,requiredActiveSeconds:205,activeMaximum:225,extensionDecisionSeconds:25,pitchExtensionPossible:false,challengeLatestAt:154,challengePossibleAtTarget:true});
+ expect(d).toMatchObject({target:150,requiredActiveSeconds:205,activeMaximum:225,extensionDecisionSeconds:25,pitchExtensionPossible:false,challengeLatestAt:124,challengePossibleAtTarget:false});
 });
+
+it("reserves a full configured challenge without extending the normal meeting target",()=>{const policy={...compactMeetingPolicy,endingPolicy:{...defaultEndingPolicy,protectOneChallenge:true}},reserved=activeReservation("evaluation",undefined,policy),d=effectiveDuration(policy,reserved);expect(reserved.reserveSeconds).toBe(313);expect(d).toMatchObject({target:150,requiredActiveSeconds:205,conversationalGraceSeconds:6,activeMaximum:313,challengeLatestAt:212,challengePossibleAtTarget:true,pitchExtensionPossible:false});expect(()=>activeReservation("evaluation",undefined,{...policy,endingPolicy:{...policy.endingPolicy,maxAdditionalSeconds:30}})).toThrow();});

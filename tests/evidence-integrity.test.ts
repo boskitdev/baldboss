@@ -10,3 +10,5 @@ describe("evidence provenance",()=>{
  it("does not use a source related only to another criterion",()=>{expect(protectEvidenceCoverage([{...scored,evidenceIds:[other]}],rubric,initial,[{id:other,relatedRubricItemIds:[other],sourceUrl:"https://example.com",verificationStatus:"unverified_source"}])[0].score).toBeNull();});
  it("keeps the original facts separate from a proposed future action",()=>{expect(()=>plannedChange("summary","original","has validation")).toThrow();expect(plannedChange("plan_validation",null,"Interview customers").after).toContain("not completed evidence");});
 });
+
+it("caps an already scored source-dependent criterion without new linked evidence",()=>{const prev={...scored,score:31,rationale:"Prior supported rationale"};expect(protectEvidenceCoverage([scored],rubric,[prev],[])[0]).toMatchObject({score:31,rationale:"Prior supported rationale"});expect(protectEvidenceCoverage([{...scored,score:20}],rubric,[prev],[])[0].score).toBe(20);});

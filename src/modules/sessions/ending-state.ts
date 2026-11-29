@@ -9,7 +9,7 @@ export const endingStateSchema=z.object({version:z.literal(1),id:z.string().min(
 export type EndingState=z.infer<typeof endingStateSchema>;
 export function readEndingState(context:unknown){return endingStateSchema.safeParse((context as {ending?:unknown})?.ending).data??null;}
 export function conclusionState(id:string,now:number,deadline:number,previous?:EndingState):EndingState{return {version:1,id,phase:"conclusion",count:previous?.count??0,usedMs:previous?.usedMs??0,openedAt:new Date(now).toISOString(),deadline:new Date(deadline).toISOString()};}
-export function challengeAvailable(p:EndingPolicy,s:EndingState,now:number,activeDeadline:number,reserve:number,verdictSeconds:number,reassessmentSeconds=0){
+export function challengeAvailable(p:EndingPolicy,s:EndingState,now:number,activeDeadline:number,reserve:number,verdictSeconds:number,reassessmentSeconds:number){
  return p.challengesEnabled&&s.phase==="decision"&&s.count<p.maxChallenges&&now<Date.parse(s.deadline)&&p.maxAdditionalSeconds*1000-s.usedMs>=(p.challengeSeconds+reassessmentSeconds)*1000&&activeDeadline-now>=(p.challengeSeconds+reassessmentSeconds+p.decisionSeconds+reserve+verdictSeconds)*1000+1000;
 }
 export function spentChallenge(s:EndingState,now:number){return s.usedMs+(s.challenge?Math.max(0,now-Date.parse(s.challenge.startedAt)):0);}
