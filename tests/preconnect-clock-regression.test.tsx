@@ -32,7 +32,7 @@ describe("pre-connect clock regression — 87787e98",()=>{
  });
  it("reserves additional retry capacity and preserves accounting across generations",()=>{
  const id=randomUUID(),old={sessionId:id,generation:randomUUID(),deadline:100},next={sessionId:id,generation:randomUUID(),deadline:300},setup={...next,tickAt:140};const l=schedulerLedger({});l.externalVerified=true;reserveScheduler(l,id,500,88);
- for(const j of [old,next,setup]){expect(claimOperation(l,j).created).toBe(true);acknowledge(l,j,"msg_"+j.generation+(j.tickAt??""));}
+ for(const j of [old,next,setup]){expect(claimOperation(l,j).created).toBe(true);acknowledge(l,j,"msg_"+j.generation+(('tickAt' in j?j.tickAt:undefined)??""));}
  expect(claimOperation(l,next).created).toBe(false);expect(schedulerTotals(l).consumed).toBe(3);expect(schedulerTotals(l).reserved).toBe(85);
  });
  it("shows pending, setup timeout, normal completion and reconciliation without terminal timers",()=>{
