@@ -1,3 +1,5 @@
+import {finalizedAssessmentCanAdvance} from "./assessment-transition";
+import {captureNotBefore,continuationMs} from "./turn-taking";
 import {publicReleaseReady,isLiveNapster} from "./public-execution";
 import {pinnedSpeechGrace,protectedSpeechDeadline,pinnedChallengeReserve} from "./duration-policy";
 import "server-only";
@@ -58,6 +60,7 @@ export async function activateIsolatedFixture(owner:string,id:string){
 export async function freezePitch(owner:string,id:string,version:number,key:string,proposal:unknown,watchdogFallback=false){
  const content=proposalSchema.parse(proposal);
  const result=await withDatabase(db=>db.transaction(async tx=>{const s=await locked(tx,owner,id,version,key);if(isSmoke(s.configSnapshot))throw Error("Smoke test does not start evaluation");const capture=s.currentStage==="pitch"&&s.processingState==="initial_assessment"&&(s.contextState as {pitchCapturePending?:boolean}).pitchCapturePending===true;if(!capture)idle(s,"pitch");else if(!s.processingDeadlineAt||s.processingDeadlineAt<=new Date()||!watchdogFallback&&Date.parse((s.contextState as {pitchCaptureDeadlineAt?:string}).pitchCaptureDeadlineAt??s.processingDeadlineAt.toISOString())<=Date.now())throw Error("Proposal capture expired");
+ if(capture&&!watchdogFallback&&Date.parse((s.contextState as {pitchCaptureNotBeforeAt?:string}).pitchCaptureNotBeforeAt??"")>Date.now())throw Error("Pitch capture continuation window not ready");
  const evidence=await tx.select({id:researchFindings.id}).from(researchFindings).where(eq(researchFindings.sessionId,id));
  await tx.insert(proposalRevisions).values({sessionId:id,revisionNo:0,kind:"original",content,summary:content.summary,frozenAt:new Date(),timelineCutoff:s.nextTimelineSequence-1n});
  return event(tx,s,key,capture?"proposal_frozen":"processing_started",{processingState:"initial_assessment",processingDeadlineAt:capture?s.processingDeadlineAt:deadline(s,snapshot(s).meetingPolicy.assessmentHardTimeoutSeconds),contextState:{...s.contextState as object,pitchCapturePending:false,extensionDecision:null,researchCheckpoint:finalizeResearchCheckpoint(researchCheckpoint((s.contextState as {researchCheckpoint?:unknown}).researchCheckpoint,!!(s.configSnapshot as {boss?:{research?:{enabled?:boolean}}}).boss?.research?.enabled),evidence.length),assessmentEvidenceIds:evidence.map(e=>e.id)}},{source:capture?"captured_proposal":"confirmed_or_deadline_candidate"});
@@ -66,7 +69,7 @@ export async function freezePitch(owner:string,id:string,version:number,key:stri
 }
 export async function enterImprovement(owner:string,id:string,version:number,key:string){
  const result=await withDatabase(db=>db.transaction(async tx=>{const s=await locked(tx,owner,id,version,key);if(s.currentStage!=="pitch"||s.processingState!=="initial_assessment")throw Error("Illegal stage");
- const [a]=await tx.select().from(assessments).where(and(eq(assessments.sessionId,id),eq(assessments.phase,"initial")));if(!a?.finalizedAt||!(a.status==="complete"||a.status==="partial"))throw Error("Finalized initial assessment required");
+ const [a]=await tx.select().from(assessments).where(and(eq(assessments.sessionId,id),eq(assessments.phase,"initial")));if(!finalizedAssessmentCanAdvance(a))throw Error("Finalized initial assessment required");const [original]=await tx.select().from(proposalRevisions).where(and(eq(proposalRevisions.sessionId,id),eq(proposalRevisions.revisionNo,0)));if(!original||original.id!==a.proposalRevisionId||!proposalSchema.safeParse(original.content).success)throw Error("Valid frozen original required");
  const p=snapshot(s),grace=pinnedSpeechGrace(s.configSnapshot),now=Date.now(),mandatory=p.reservationPolicy.finalizationReserveSeconds+p.meetingPolicy.verdictSeconds+p.meetingPolicy.assessmentHardTimeoutSeconds+(endingPolicy(s.configSnapshot)?.decisionSeconds??0)+grace;
  const until=grace?protectedSpeechDeadline(now,p.meetingPolicy.improvementSeconds,grace,activeLimit(s).getTime(),mandatory):deadline(s,p.meetingPolicy.improvementSeconds,true).getTime();
  if(until<=now)throw Error("No protected improvement window");
@@ -199,7 +202,7 @@ export async function beginPitchCapture(owner:string,id:string,version:number,ke
  const result=await withDatabase(db=>db.transaction(async tx=>{const s=await locked(tx,owner,id,version,key);idle(s,"pitch");if(isSmoke(s.configSnapshot))throw Error("Smoke test does not start evaluation");
  const until=deadline(s,snapshot(s).meetingPolicy.assessmentHardTimeoutSeconds,true);
  if(until.getTime()-Date.now()<3000)throw Error("No safe assessment reserve");
- return event(tx,s,key,"processing_started",{processingState:"initial_assessment",processingDeadlineAt:until,contextState:{...s.contextState as object,pitchCapturePending:true,extensionDecision:null,pitchCaptureDeadlineAt:new Date(Math.max(Date.now()+1000,until.getTime()-Math.min(10000,Math.floor((until.getTime()-Date.now())/2)))).toISOString(),pitchCaptureBoundaryAt:new Date(Math.min(Date.now(),s.stageDeadlineAt?.getTime()??Date.now())).toISOString()}},{source:"pitch_capture"});
+ return event(tx,s,key,"processing_started",{processingState:"initial_assessment",processingDeadlineAt:until,contextState:{...s.contextState as object,pitchCapturePending:true,extensionDecision:null,pitchCaptureDeadlineAt:new Date(Math.max(Date.now()+1000,until.getTime()-Math.min(10000,Math.floor((until.getTime()-Date.now())/2)))).toISOString(),pitchCaptureBoundaryAt:new Date(Math.min(Date.now(),s.stageDeadlineAt?.getTime()??Date.now())).toISOString(),...(isLiveNapster(s)&&continuationMs((s.configSnapshot as {boss?:{research?:{providerTurnDetection?:unknown}}}).boss?.research?.providerTurnDetection)>1000?{pitchCaptureNotBeforeAt:new Date(captureNotBefore(Date.now(),until.getTime())).toISOString()}: {})}},{source:"pitch_capture"});
  }));return protectStage(result,owner);
 }
 

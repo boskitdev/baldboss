@@ -1,0 +1,1 @@
+export function finalizedAssessmentCanAdvance(a:{status:string;finalizedAt:Date|null;coverageBps:number;score:string|null}|null|undefined){return !!a?.finalizedAt&&(a.status==="complete"&&a.coverageBps===10000&&a.score!==null||a.status==="partial"&&Number.isInteger(a.coverageBps)&&a.coverageBps>=0&&a.coverageBps<10000&&a.score===null);}
