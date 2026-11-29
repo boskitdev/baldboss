@@ -16,18 +16,18 @@ describe("pre-connect clock regression — 87787e98",()=>{
  const setup=beginTechnicalSetup(ctx,clock,at(24000));
  expect(Date.parse(setup.timing.setupDeadlineAt)-at(24000).getTime()).toBe(40000);
  expect(setup.expiresAt.getTime()-at(24000).getTime()).toBe(295000);
- const op=createOpeningOperation(()=>{});await op.request(async()=>{},()=>true);op.bossSpeech(true,false,at(38000).getTime());op.bossTranscript("Let’s dive right in");op.bossSpeech(false,false,at(43000).getTime());expect(op.state()).toBe("completed");
+ const op=createOpeningOperation(()=>{});await op.request(async()=>{},()=>true);op.bossSpeech(true,false,at(38000).getTime());op.bossTranscript("Let’s dive right in");op.bossSpeech(false,false,at(43000).getTime());expect(op.state()).toBe("speech_observed");op.sample({bossTalking:false,userTalking:false},at(44500).getTime(),true);expect(op.state()).toBe("completed");
  expect(mediaReadinessSatisfied({initialized:true,videoReady:true,avatarReady:true,boundId:"fixture",media:{muted:false,audioMuted:false}})).toBe(true);
- let committed:ReturnType<typeof activateClock>|undefined;const c=createReadinessConfirmation({deadline:()=>Date.parse(setup.timing.setupDeadlineAt),now:()=>at(44000).getTime(),onState:()=>{},confirm:async()=>{committed=activateClock(setup.timing,clock,at(44000),setup.expiresAt);}});
- expect(await c.run()).toBe(true);expect(committed?.activeStartAt).toBe(at(44000).toISOString());
- expect(userCharge(endClock(setup.timing,at(44000)),at(44000))).toBe(0);
+ let committed:ReturnType<typeof activateClock>|undefined;const c=createReadinessConfirmation({deadline:()=>Date.parse(setup.timing.setupDeadlineAt),now:()=>at(45000).getTime(),onState:()=>{},confirm:async()=>{committed=activateClock(setup.timing,clock,at(45000),setup.expiresAt);}});
+ expect(await c.run()).toBe(true);expect(committed?.activeStartAt).toBe(at(45000).toISOString());
+ expect(userCharge(endClock(setup.timing,at(45000)),at(45000))).toBe(0);
  expect(activateClock(committed!,clock,at(60000),setup.expiresAt)).toEqual(committed);
  expect(()=>beginTechnicalSetup({...ctx,meetingTiming:setup.timing},clock,at(25000))).toThrow();
  expect(()=>beginTechnicalSetup(ctx,clock,new Date(ctx.pendingAdmissionDeadlineAt))).toThrow();
  expect(()=>activateClock(setup.timing,clock,at(64000),setup.expiresAt)).toThrow();
  });
  it("does not fabricate opening completion; near deadline only bidirectional speech can supersede",async()=>{
- const op=createOpeningOperation(()=>{});await op.request(async()=>{},()=>true);op.bossTranscript("Hello");op.bossSpeech(true,false,1000);op.recoverBidirectional(10000,4000);expect(op.state()).toBe("speech_observed");op.userPitch("Hi boss");op.recoverBidirectional(10000,4000);expect(op.state()).toBe("superseded");
+ const op=createOpeningOperation(()=>{});await op.request(async()=>{},()=>true);op.bossTranscript("Hello");op.bossSpeech(true,false,1000);op.recoverBidirectional(10000,4000);expect(op.state()).toBe("speech_observed");op.userPitch("Hi boss");op.recoverBidirectional(10000,4000,true);expect(op.state()).toBe("speech_observed");op.recoverBidirectional(10000,4000,false);expect(op.state()).toBe("superseded");
  const silent=createOpeningOperation(()=>{});silent.userPitch("Hi boss");silent.recoverBidirectional(10000,4000);expect(silent.state()).toBe("pending");
  });
  it("reserves additional retry capacity and preserves accounting across generations",()=>{

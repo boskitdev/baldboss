@@ -145,7 +145,7 @@ export async function confirmControlledReady(owner:string,id:string,connectionId
     // Scheduling overhead is setup time. The prepublished stop is conservative by its measured acknowledgement latency.
     const active={...t,activeStartAt:now.toISOString(),activeDeadlineAt:new Date(prepared.deadline).toISOString()};
     const stageDeadlineAt=prepared.stageDeadlineAt;
-    const contextState={...s.contextState as object,meetingTiming:active,readyConfirmedAt:now.toISOString(),activeProtection:true,...(openingObserved?{openingObservation:{source:"browser",outcome:openingObserved,confirmedAt:now.toISOString()}}:{})};
+    const contextState={...s.contextState as object,meetingTiming:active,readyConfirmedAt:now.toISOString(),activeProtection:true,...(openingObserved?{openingObservation:{source:"browser",outcome:openingObserved,completionEvidence:openingObserved==="completed"?"bounded_playback_inference":openingObserved,confirmedAt:now.toISOString()}}:{})};
     await tx.update(sessions).set({status:"active",startedAt:typeof p.startedAt==="number"&&p.startedAt>0?new Date(p.startedAt*1000):null,stageDeadlineAt,contextState,rowVersion:s.rowVersion+1}).where(eq(sessions.id,id));
     console.info("BALDBOSS_STARTUP_TIMING",JSON.stringify({sessionId:id,step:"ready",setupMs:now.getTime()-Date.parse(t.setupStartedAt??s.createdAt.toISOString()),activeScheduleMs:now.getTime()-scheduleStart,activeAllowanceMs:prepared.deadline-now.getTime()}));
        }));

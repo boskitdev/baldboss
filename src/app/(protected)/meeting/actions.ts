@@ -6,7 +6,8 @@ import {getDatabase} from "@/integrations/database/client.server";
 import {appConfig,sessions} from "@/integrations/database/schema";
 import {eq,and} from "drizzle-orm";
 import {withDatabase} from "@/integrations/database/transaction.server";
-import {isSubstantivePitch} from "@/modules/sessions/voice-orchestration";
+import {recoverPitch,pitchRecoveryBounds,isPitchRecoveryTurn} from "@/modules/sessions/pitch-recovery";
+import {getNapsterReadClient} from "@/integrations/napster/client.server";
 import {stagingDeployment} from "@/modules/sessions/execution-policy";
 import {requireUser,requireSessionOwner} from "@/common/server/auth";
 import {admitSession,reserveControlledSession} from "@/modules/sessions/admission.server";
@@ -65,6 +66,12 @@ export async function startMeeting(input:unknown):Promise<{id?:string;error?:str
 
 // Owner-authenticated observations are private proposal context, never verified evidence.
 export async function recordPitchObservation(id:string,connectionId:string,text:string){
- await assertMeetingRequest();const owner=await requireUser();const value=z.string().trim().min(1).max(1500).parse(text);if(!isSubstantivePitch(value))return;z.uuid().parse(id);z.string().regex(/^[A-Za-z0-9_-]{1,200}$/).parse(connectionId);
+ await assertMeetingRequest();const owner=await requireUser();const value=z.string().trim().min(1).max(1500).parse(text);if(!isPitchRecoveryTurn(value))return;z.uuid().parse(id);z.string().regex(/^[A-Za-z0-9_-]{1,200}$/).parse(connectionId);
  await withDatabase(db=>db.transaction(async tx=>{const [s]=await tx.select().from(sessions).where(and(eq(sessions.id,id),eq(sessions.userId,owner.id))).for("update");if(!s||!isLiveNapster(s)||s.providerConnectionId!==connectionId||s.status!=="active"||s.currentStage!=="pitch")return;const c=s.contextState as {pitchCapturePending?:boolean;pitchCaptureDeadlineAt?:string;pitchObservations?:{text:string;receivedAt:number}[]};const now=Date.now(),cutoff=c.pitchCapturePending?Date.parse(c.pitchCaptureDeadlineAt??""):s.processingState==="idle"?s.stageDeadlineAt?.getTime()??0:0;if(!Number.isFinite(cutoff)||now>cutoff)return;const prior=c.pitchObservations??[];if(prior.some(x=>x.text===value)||prior.length>=12)return;await tx.update(sessions).set({contextState:{...s.contextState as object,pitchObservations:[...prior,{text:value,receivedAt:now}]}}).where(eq(sessions.id,id));}));
+}
+
+// One bounded recovery attempt before the existing capture watchdog. Provider state must be live.
+export async function recoverSpokenPitch(id:string,version:number,connectionId:string){
+ await assertMeetingRequest();const s=await requireSessionOwner(z.uuid().parse(id));if(!isLiveNapster(s)||s.providerConnectionId!==connectionId||s.status!=="active"||s.currentStage!=="pitch"||s.processingState!=="initial_assessment"||s.rowVersion!==version)return {recovered:false};const c=s.contextState as {pitchCapturePending?:boolean;pitchCaptureNotBeforeAt?:string;pitchCaptureDeadlineAt?:string;pitchCandidate?:unknown;pitchObservations?:{text:string;receivedAt:number}[]};const now=Date.now(),earliest=Date.parse(c.pitchCaptureNotBeforeAt??"")+6000,deadline=Date.parse(c.pitchCaptureDeadlineAt??"");if(!c.pitchCapturePending||!Number.isFinite(earliest)||!Number.isFinite(deadline)||now<earliest||now+2000>=deadline)return {recovered:false};
+ const observed=await getNapsterReadClient().getSession(connectionId);if(observed.id!==connectionId||observed.tags?.baldbossSession!==s.id)return {recovered:false};if(observed.status==="closed"||observed.status==="failed"){await endControlledSession(s.id,"provider_closed_during_capture",s.userId);return {recovered:false};}if(observed.status!=="started"||Date.now()>=deadline)return {recovered:false};const recovery=recoverPitch({...pitchRecoveryBounds(s,Date.now()),candidate:c.pitchCandidate,brief:s.initialBrief,providerTurns:observed.conversation?.items,browserTurns:c.pitchObservations});if(!recovery)return {recovered:false};await freezePitch(s.userId,s.id,s.rowVersion,"pitch-recovery:"+s.rowVersion,recovery.proposal,false,recovery);return {recovered:true};
 }

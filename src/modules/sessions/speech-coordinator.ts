@@ -7,7 +7,7 @@ export function createSpeechCoordinator(drainMs=1500,observeGuard:(kind:string)=
  const timeout=8000;let drainAt:number|null=null,drainOperation:number|undefined,drainTalk:string|undefined;
  function resetDrain(){if(drainAt!==null)observeGuard("playback_drain_resumed");drainAt=null;}
  function startDrain(now:number){if(drainAt!==null)return;drainAt=now;drainOperation=operation?.id;drainTalk=talkId;quietAt=now;observeGuard("playback_drain_pending");}
- function settleDrain(now:number){if(drainAt===null||media?.bossTalking||bossEvent||preparing||now-drainAt<drainMs)return;drainAt=null;terminal="completed";lastEndedId=drainTalk;lastEndedGeneratedId=generatedId;if(operation&&operation.id===drainOperation&&operation.state==="adjacent_playback")operation={...operation,state:"ended"};observeGuard("playback_drain_inferred");}
+ function settleDrain(now:number){if(drainAt===null||!media||media.bossTalking||bossEvent||preparing||generatedAt!==null&&now-generatedAt<timeout||now-drainAt<drainMs)return;drainAt=null;terminal="completed";lastEndedId=drainTalk;lastEndedGeneratedId=generatedId;if(operation&&operation.id===drainOperation&&operation.state==="adjacent_playback")operation={...operation,state:"ended"};observeGuard("playback_drain_inferred");}
  function active(now:number){return {user:media?.userTalking===true||userEvent&&now-userEventAt<1200,boss:media?.bossTalking===true||bossEvent&&now-bossEventAt<1200,preparing:preparing&&now-bossEventAt<timeout||commandAt!==null&&now-commandAt<timeout||generatedAt!==null&&now-generatedAt<timeout};}
  return {
   observe(e:VoiceEvent,now=Date.now()){
@@ -22,7 +22,7 @@ export function createSpeechCoordinator(drainMs=1500,observeGuard:(kind:string)=
    if(e.type!=="speech")return;
    if(e.speaker==="user"){if(e.state==="started"&&!userEvent)userEpoch++;userEvent=e.state==="started";userEventAt=now;if(userEvent){quietAt=null;terminal=null;lastUserEnd=null;}else lastUserEnd=now;return;}
    const id=e.providerTalkId??e.providerItemId;
-   if(e.state==="preparing"||e.state==="started"){if(id&&id===lastEndedId&&drainAt===null)return;resetDrain();talkId=id??talkId;bossEventAt=now;preparing=e.state==="preparing";bossEvent=e.state==="started";terminal=null;commandAt=null;generatedAt=null;quietAt=null;if(operation?.state==="dispatched"&&e.state==="started")operation={...operation,state:"adjacent_playback",talkId:id};else if(operation?.state==="adjacent_playback"&&!operation.talkId&&id&&e.state==="started")operation={...operation,talkId:id};}
+   if(e.state==="preparing"||e.state==="started"){if(id&&id===lastEndedId&&drainAt===null&&e.state!=="started")return;resetDrain();talkId=id??talkId;bossEventAt=now;preparing=e.state==="preparing";bossEvent=e.state==="started";terminal=null;commandAt=null;generatedAt=null;quietAt=null;if(operation?.state==="dispatched"&&e.state==="started")operation={...operation,state:"adjacent_playback",talkId:id};else if(operation?.state==="adjacent_playback"&&!operation.talkId&&id&&e.state==="started")operation={...operation,talkId:id};}
    else if(!id||!talkId||id===talkId){bossEventAt=now;bossEvent=false;preparing=false;commandAt=null;generatedAt=null;quietAt=null;if(e.state==="canceled"){drainAt=null;terminal="interrupted";lastEndedId=id??talkId;lastEndedGeneratedId=generatedId;if(operation?.state==="adjacent_playback"||operation?.state==="dispatched")operation={...operation,state:"canceled"};observeGuard("playback_provider_canceled");}else{terminal=null;startDrain(now);}}
   },
   sample(next:MediaObservation|null,now=Date.now()){
