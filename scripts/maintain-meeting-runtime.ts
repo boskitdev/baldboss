@@ -1,6 +1,7 @@
 import {and,eq,inArray,desc} from "drizzle-orm";
 import {getDatabase} from "../src/integrations/database/client.server";
 import {appConfig,bosses,sessions,users,rubricVersions,rubricItems,criterionVersions} from "../src/integrations/database/schema";
+import {normalizeHistoryItems,parseConversation} from "../src/integrations/napster/contracts";
 import {toolRegistry,flatTransition} from "../src/integrations/napster/tool-contracts";
 import {normalizeProviderArguments} from "../src/integrations/napster/tool-auth";
 import {getNapsterReadClient} from "../src/integrations/napster/client.server";
@@ -26,6 +27,14 @@ async function run(){
  if(!b||b.napsterAgentId!==STAGING_AGENT||!["draft","published"].includes(b.status))throw Error("Boss binding mismatch");
  await verifyClearProviderInventory(api.listSessions);
  const agent=await api.getAgent(STAGING_AGENT);
+ const target="fcb0a286-24b9-4a8a-8c24-8becea281d49";
+ const rawDetail=await api.getSessionRaw(target) as Record<string,unknown>;
+ const actualItems=await api.getSessionItems(target);
+ const shape=(v:unknown)=>v&&typeof v==="object"&&!Array.isArray(v)?Object.fromEntries(Object.entries(v).map(([k,x])=>[k,x===null?"null":Array.isArray(x)?"array":typeof x])):{kind:typeof v};
+ const detailItems=(rawDetail.conversation as {items?:unknown[]}|null)?.items??[];
+ for(const [source,items] of [["detail",detailItems],["items",actualItems]] as const){for(const [index,raw] of items.entries()){const x=raw as {type?:string;role?:string;message?:{role?:string;text?:string;interrupted?:unknown};text?:string;timestamp?:unknown};const h=normalizeHistoryItems([raw]);if(h.invalidMessages||h.unsupported)console.log("BALDBOSS_GENUINE_HISTORY_SHAPE "+JSON.stringify({source,index,type:x?.type,role:x?.message?.role??x?.role,shape:shape(raw),message:shape(x?.message),textLength:(x?.message?.text??x?.text)?.length??null,timestampType:typeof x?.timestamp,invalid:h.invalidMessages,unsupported:h.unsupported}));}}
+ console.log("BALDBOSS_GENUINE_HISTORY_DIAG "+JSON.stringify({detailKeys:Object.keys(rawDetail),detailShape:shape(rawDetail.conversation),detailValid:!!parseConversation(rawDetail.conversation),items:normalizeHistoryItems(actualItems).items.length,invalid:normalizeHistoryItems(actualItems).invalidMessages,unsupported:normalizeHistoryItems(actualItems).unsupported,agentSearch:agent.useWebSearch,sessionSearch:typeof rawDetail.useWebSearch==="boolean"?rawDetail.useWebSearch:null,sessionMode:rawDetail.mode??null,sessionArchitecture:typeof rawDetail.architecture==="string"?rawDetail.architecture:null}));
+ try{const channel=await api.getAgentChannel(STAGING_AGENT) as Record<string,unknown>;console.log("BALDBOSS_CHANNEL_RESEARCH "+JSON.stringify({keys:Object.keys(channel),useWebSearch:typeof channel.useWebSearch==="boolean"?channel.useWebSearch:null}));}catch{console.log("BALDBOSS_CHANNEL_RESEARCH_UNAVAILABLE");}
  if(agent.id!==STAGING_AGENT||agent.companionId!==b.avatarRef||agent.mode!=="conversation"||agent.disableIdleTimeout!==false||!agent.voiceId||agent.functions?.length!==11)throw Error("Agent binding mismatch");
  const fns=await Promise.all(agent.functions.map(id=>api.getFunction(id)));
  if(fns.some(f=>f.flow!=="explicit"||f.url!==STAGING_ORIGIN+"/api/internal/provider-tool"))throw Error("Tool routing mismatch");

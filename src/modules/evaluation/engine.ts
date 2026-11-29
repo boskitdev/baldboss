@@ -21,7 +21,8 @@ export function evaluate(input:unknown,rubric:RuntimeRubric,evidence:ReadonlySet
  const results=rubric.items.map(i=>seen.get(i.id)??{rubricItemId:i.id,status:"insufficient_evidence" as const,score:null,rationale:"No assessment result received.",evidenceIds:[]});
  const score=coverageBps===10000?Math.round(weighted/10000)/100:null;
  const verdict=score===null?null:rubric.verdictRules.bands.find(b=>score>=b.min&&score<=b.max)?.code??null;
- const priority=results.filter(i=>i.score!==null).sort((a,b)=>(100-b.score!)*items.get(b.rubricItemId)!.weightBps-(100-a.score!)*items.get(a.rubricItemId)!.weightBps).slice(0,rubric.improvementStrategy.maxPriorityImprovements).map(i=>i.rubricItemId);
+ const urgency=(i:typeof results[number])=>items.get(i.rubricItemId)!.weightBps*(i.score===null?0.75:(100-i.score)/100);
+ const priority=results.filter(i=>i.status!=="not_applicable").sort((a,b)=>urgency(b)-urgency(a)).slice(0,rubric.improvementStrategy.maxPriorityImprovements).map(i=>i.rubricItemId);
  return {rubricVersionId:rubric.id,phase:value.phase,items:results,coverageBps,score,verdict,priority,status:score===null?"partial" as const:"complete" as const};
 }
 export function compareEvaluations(a:Evaluation,b:Evaluation){

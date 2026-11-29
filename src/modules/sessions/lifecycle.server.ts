@@ -214,7 +214,7 @@ export async function openVerdictDecision(owner:string,id:string,version:number,
 export async function acceptVerdictChallenge(owner:string,id:string,version:number,key:string,endingId:string,input:unknown){
  const v=challengeRequestSchema.parse(input);
  const result=await withDatabase(db=>db.transaction(async tx=>{const s=await locked(tx,owner,id,version,key);idle(s,"verdict");const {p,e}=endingContext(s);
- if(e.id!==endingId||!challengeAvailable(p,e,Date.now(),activeLimit(s).getTime(),snapshot(s).reservationPolicy.finalizationReserveSeconds,snapshot(s).meetingPolicy.verdictSeconds))throw Error("Challenge unavailable within reserved time");
+ if(e.id!==endingId||!challengeAvailable(p,e,Date.now(),activeLimit(s).getTime(),snapshot(s).reservationPolicy.finalizationReserveSeconds,snapshot(s).meetingPolicy.verdictSeconds,snapshot(s).meetingPolicy.assessmentHardTimeoutSeconds))throw Error("Challenge unavailable within reserved time");
  if(v.source!=="owner"&&!p.allowVoiceDecision)throw Error("Voice decision disabled");
  if(snapshot(s).providerMode==="napster"){const [g]=await tx.select({usage:appConfig.usagePolicy}).from(appConfig).where(eq(appConfig.id,"global"));const a=schedulerLedger(g?.usage).allocations[s.id];if(!a||a.closed||a.unused<24)throw Error("Insufficient protected scheduler allowance");}
  if(v.rubricItemIds.some(i=>!snapshot(s).rubric.items.some(r=>r.id===i)))throw Error("Foreign criterion");

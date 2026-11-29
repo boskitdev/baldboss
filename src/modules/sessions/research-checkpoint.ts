@@ -8,5 +8,5 @@ export function researchLabel(value:unknown){const r=researchCheckpoint(value);s
 
 export function canOfferResearch(value:unknown,stage:string,enabled:boolean){const r=researchCheckpoint(value,enabled);return enabled&&["pitch","improvement"].includes(stage)&&(["eligible","not_requested"].includes(r.state)||stage==="improvement"&&r.state==="unavailable");}
 export function researchOpportunity(input:{eligible:boolean;active:boolean;stage:string;processing:boolean;decision:boolean;allowedActions:string[];hasContext:boolean;remainingMs:number}){
- return input.eligible&&input.active&&["pitch","improvement"].includes(input.stage)&&!input.processing&&!input.decision&&input.allowedActions.includes("record_evidence")&&input.allowedActions.includes("update_context")&&input.hasContext&&input.remainingMs>=12000;
+ return input.eligible&&input.active&&["pitch","improvement"].includes(input.stage)&&!input.processing&&!input.decision&&input.allowedActions.includes("record_evidence")&&input.hasContext&&input.remainingMs>=12000;
 }

@@ -103,7 +103,7 @@ export async function issueControlledConnection(owner:string,id:string){
  let grant;
  try{const createStart=Date.now();
  // The provider receives only meeting context, never private account identifiers. Memory key intentionally omitted.
- grant=await api.createConnection(agent.id,id,composeMeetingProfile(snapshot.rubric,snapshot.meetingPolicy,prepared.s.initialBrief??"",{integration:isSmoke(prepared.s.configSnapshot),research:snapshot.boss.research.enabled,language:snapshot.boss.research.providerLanguage,persona:snapshot.boss.persona,stagePlan:pinnedStagePlan(prepared.s.configSnapshot)}));
+ grant=await api.createConnection(agent.id,id,composeMeetingProfile(snapshot.rubric,snapshot.meetingPolicy,prepared.s.initialBrief??"",{integration:isSmoke(prepared.s.configSnapshot),research:snapshot.boss.research.enabled,language:snapshot.boss.research.providerLanguage,persona:snapshot.boss.persona,stagePlan:pinnedStagePlan(prepared.s.configSnapshot)}),snapshot.boss.research.enabled);
  console.info("BALDBOSS_STARTUP_TIMING",JSON.stringify({sessionId:id,step:"provider_create",ms:Date.now()-createStart}));
  }catch{await withDatabase(db=>db.transaction(async tx=>{const {s}=await locked(tx,id,owner),p=state(s);if(p.success&&p.data.generation===prepared.job.generation&&!s.reconciledAt)await tx.update(sessions).set({...livePatch(s,{...p.data,phase:"unknown"}),status:"ending",terminationReason:"provider_creation_unresolved"}).where(eq(sessions.id,id));}));throw Error("Provider connection unresolved; no retry permitted");}
  const deliver=await withDatabase(db=>db.transaction(async tx=>{const {g,s,u}=await locked(tx,id,owner),p=state(s);if(!p.success||p.data.generation!==prepared.job.generation||s.reconciledAt||s.providerConnectionId&&s.providerConnectionId!==grant.connection.id)throw Error("Provider binding conflict");
@@ -211,7 +211,7 @@ export async function recoverClosedHistory(owner:string,id:string,verifiedDetail
   if(!observed.conversation)throw Error("Provider history unavailable");
   history={items:observed.conversation.items,unsupported:0,invalidMessages:0,toolEvents:0};
  }
- if(history.invalidMessages)throw Error("Provider message shape unresolved");
+ if(history.invalidMessages&&!history.items.length)throw Error("No valid provider dialogue");
  return withDatabase(db=>db.transaction(async tx=>{
   const {s}=await locked(tx,id,owner);
   if(s.providerConnectionId!==connection||!s.reconciledAt||s.reconciledAt.getTime()!==prior.reconciledAt!.getTime()||s.chargedCostMicrousd!==prior.chargedCostMicrousd)throw Error("Closed history binding changed");
@@ -230,9 +230,9 @@ export async function recoverClosedHistory(owner:string,id:string,verifiedDetail
    if(row.stage)await tx.insert(sessionMessages).values({sessionId:id,sequence:next++,speaker:row.speaker,stage:row.stage,content:row.text,startedAt:row.at,providerEventId:row.id,providerOrderKey:row.providerItemId??String(row.index),interrupted:row.interrupted,lateArrival:true});
    else await tx.insert(sessionEvents).values({sessionId:id,sequence:next++,eventType:"provider_history_unattributed",stage:null,providerEventId:row.id,idempotencyKey:row.id,payload:{speaker:row.speaker,text:row.text,historyIndex:row.index,providerItemId:row.providerItemId??null,interrupted:row.interrupted},occurredAt:row.at});
   }
-  const historyStatus=history.unsupported?"partial_history":rows.length===0?"empty_history":rows.some(r=>r.stage===null)?"partial_stage_attribution":"reconciled";
+  const historyStatus=history.unsupported||history.invalidMessages?"partial_history":rows.length===0?"empty_history":rows.some(r=>r.stage===null)?"partial_stage_attribution":"reconciled";
   await tx.update(sessions).set({nextTimelineSequence:next,contextState:{...s.contextState as object,historyStatus},rowVersion:s.rowVersion+1,updatedAt:new Date()}).where(eq(sessions.id,id));
-  await tx.insert(auditLogs).values({actorType:"system",action:"provider-history-recovered",resourceType:"session",resourceId:id,redactedChanges:{providerConnectionId:connection,historyStatus,imported:rows.length,unattributed:rows.filter(r=>!r.stage).length,toolEvents:history.toolEvents,controlEvents:history.controlEvents??0},outcome:"success"});
+  await tx.insert(auditLogs).values({actorType:"system",action:"provider-history-recovered",resourceType:"session",resourceId:id,redactedChanges:{providerConnectionId:connection,historyStatus,imported:rows.length,unattributed:rows.filter(r=>!r.stage).length,invalidMessages:history.invalidMessages,unsupported:history.unsupported,toolEvents:history.toolEvents,controlEvents:history.controlEvents??0},outcome:"success"});
   return {status:historyStatus,imported:rows.length,alreadyImported:false};
  }));
 }

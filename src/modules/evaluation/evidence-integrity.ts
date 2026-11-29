@@ -5,14 +5,15 @@ type Item=z.infer<typeof assessmentSchema>["items"][number];
 type Finding={id:string;relatedRubricItemIds:unknown;sourceUrl:string|null;verificationStatus:string};
 // Conservative final-stage guard: a new plan or rewritten summary is not new evidence.
 // A reported source is not independent verification; the configured criterion still governs sufficiency.
-export function protectEvidenceCoverage(items:Item[],rubric:RuntimeRubric,initial:Pick<Item,"rubricItemId"|"status"|"evidenceIds">[],findings:Finding[]){
+export function protectEvidenceCoverage(items:Item[],rubric:RuntimeRubric,initial:(Pick<Item,"rubricItemId"|"status"|"evidenceIds">&Partial<Pick<Item,"score"|"rationale">>)[],findings:Finding[]){
  return items.map(item=>{
   const criterion=rubric.items.find(c=>c.id===item.rubricItemId);
   const previous=initial.find(c=>c.rubricItemId===item.rubricItemId);
   const policy=criterion?.evidencePolicy as {requireSourceForExternalClaim?:boolean}|undefined;
-  if(item.status!=="scored"||!previous||previous.status==="scored"||!policy?.requireSourceForExternalClaim)return item;
+  if(item.status!=="scored"||!previous||!policy?.requireSourceForExternalClaim||previous.status==="scored"&&(previous.score==null||item.score!<=previous.score))return item;
   const supported=findings.some(f=>item.evidenceIds.includes(f.id)&&!previous.evidenceIds.includes(f.id)&&!!f.sourceUrl&&Array.isArray(f.relatedRubricItemIds)&&f.relatedRubricItemIds.includes(item.rubricItemId));
   if(supported)return item;
+  if(previous.status==="scored"&&previous.score!=null)return {...item,score:previous.score,rationale:previous.rationale??"No new criterion-linked source supports an increase.",evidenceIds:previous.evidenceIds};
   return {...item,status:"insufficient_evidence" as const,score:null,rationale:"Previously missing evidence remains unresolved. A proposed or accepted plan does not establish a completed result.",evidenceIds:[]};
  });
 }

@@ -49,7 +49,7 @@ export function validateAssessment(input:unknown,rubric:RubricContext,evidenceId
 const historyTimestamp=z.union([z.number().finite().nonnegative().max(253402300799),z.number().finite().min(1000000000000).max(253402300799000).transform(v=>v/1000),z.iso.datetime({offset:true}).transform(v=>Date.parse(v)/1000)]);
 const historyRole=z.enum(["user","agent","assistant","User","Agent","Assistant"]).transform(v=>v.toLowerCase()==="user"?"user" as const:"agent" as const);
 const historyItemId=z.string().min(1).max(200).regex(/^[A-Za-z0-9_-]+$/);
-const historyMessage=z.object({role:historyRole,text:z.string().min(1).max(16000).refine(v=>v.trim().length>0),interrupted:z.boolean().optional()});
+const historyMessage=z.object({role:historyRole,text:z.string().min(1).max(16000).refine(v=>v.trim().length>0),interrupted:z.boolean().nullish()});
 const historyItem=z.object({type:z.string().nullish(),id:historyItemId.nullish(),itemId:historyItemId.nullish(),item_id:historyItemId.nullish(),timestamp:historyTimestamp,role:z.string().nullish(),text:z.string().nullish(),message:z.unknown().optional(),interrupted:z.boolean().nullish()}).passthrough();
 const historyEnvelope=z.object({items:z.array(z.unknown()).max(10000),totalCount:z.number().int().nonnegative().optional(),filteredCount:z.number().int().nonnegative().optional(),pageIndex:z.number().int().nonnegative().optional(),pageSize:z.number().int().positive().optional()});
 export type HistoryTurn={role:"agent"|"user";text:string;timestamp:number;providerItemId?:string;interrupted?:boolean};
@@ -73,7 +73,7 @@ export function normalizeHistoryItems(values:unknown[]):HistoryResult{
   const m=historyMessage.safeParse(rawMessage);
   if(!m.success){result.invalidMessages++;continue;}
   const providerItemId=x.id??x.itemId??x.item_id;
-  const turn:HistoryTurn={role:m.data.role,text:m.data.text,timestamp:x.timestamp,...(providerItemId?{providerItemId}:{}),...(m.data.interrupted!==undefined?{interrupted:m.data.interrupted}:{})};
+  const turn:HistoryTurn={role:m.data.role,text:m.data.text,timestamp:x.timestamp,...(providerItemId?{providerItemId}:{}),...(typeof m.data.interrupted==="boolean"?{interrupted:m.data.interrupted}:{})};
   if(providerItemId){const key=JSON.stringify(turn),old=seen.get(providerItemId);if(old!==undefined){if(old!==key)throw Error("Conflicting provider item ID");continue;}seen.set(providerItemId,key);}
   result.items.push(turn);
  }

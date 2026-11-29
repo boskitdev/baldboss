@@ -36,8 +36,8 @@ export async function persistAssessment(ownerId:string,sessionId:string,expected
  let result=validated;
  if(phase==="final"&&(s.configSnapshot as {providerMode?:string}).providerMode==="napster"){
   const [first]=await tx.select({id:assessments.id}).from(assessments).where(and(eq(assessments.sessionId,s.id),eq(assessments.phase,"initial")));
-  const prior=first?await tx.select({rubricItemId:assessmentItems.rubricItemId,status:assessmentItems.status,evidenceIds:assessmentItems.evidenceRefs}).from(assessmentItems).where(eq(assessmentItems.assessmentId,first.id)):[];
-  const safePrior=prior.map(i=>({rubricItemId:i.rubricItemId,status:i.status as typeof submitted.items[number]["status"],evidenceIds:z.array(z.uuid()).parse(i.evidenceIds??[])}));
+  const prior=first?await tx.select({rubricItemId:assessmentItems.rubricItemId,status:assessmentItems.status,score:assessmentItems.score,rationale:assessmentItems.rationale,evidenceIds:assessmentItems.evidenceRefs}).from(assessmentItems).where(eq(assessmentItems.assessmentId,first.id)):[];
+  const safePrior=prior.map(i=>({rubricItemId:i.rubricItemId,status:i.status as typeof submitted.items[number]["status"],score:i.score===null?null:Number(i.score),rationale:i.rationale,evidenceIds:z.array(z.uuid()).parse(i.evidenceIds??[])}));
   result=evaluate({...submitted,items:protectEvidenceCoverage(submitted.items,snapshot.rubric,safePrior,evidence.filter(e=>allowed.has(e.id)))},snapshot.rubric,allowed);
  }
  if(challenge&&existing){
