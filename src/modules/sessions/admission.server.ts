@@ -22,7 +22,7 @@ async function reserve(ownerId:string,input:unknown,policy:ReservationPolicy|nul
  const [u]=await tx.select().from(users).where(eq(users.id,ownerId)).for("update");if(!u||u.status!=="active")throw Error("Account unavailable");
  const supervised=controlled?readSupervised(g.usagePolicy):null;
  if(controlled&&(!supervised||!controlledReady(g.usagePolicy,u.clerkUserId,v.bossId)))throw Error("Controlled test admission unavailable");
- const actualPolicy=supervised?activeReservation(supervised.mode,process.env.BALDBOSS_TEST_RESERVATION_POLICY):reservationPolicy.parse(policy);
+
 
  const [previous]=await tx.select().from(sessions).where(and(eq(sessions.userId,ownerId),eq(sessions.admissionKey,v.admissionKey))).for("update");
  if(previous){if(previous.bossId!==v.bossId||previous.initialBrief!==(v.brief??null))throw Error("Idempotency conflict");return previous;}
@@ -33,6 +33,7 @@ async function reserve(ownerId:string,input:unknown,policy:ReservationPolicy|nul
  if(controlled&&(!authorizedRegistryRevision(g.usagePolicy,b)||(b.researchConfig as {syncStatus?:string}).syncStatus!=="matched"))throw Error("Provider configuration not verified");
  const {rubric}=await loadAssignedRubric(tx,b.rubricVersionId);
  const baseSnapshot=buildBossSnapshot(b,rubric,g.meetingPolicy);
+ const actualPolicy=supervised?activeReservation(supervised.mode,process.env.BALDBOSS_TEST_RESERVATION_POLICY,baseSnapshot.meetingPolicy):reservationPolicy.parse(policy);
  const duration=supervised?.mode==="evaluation"?assertDurationCompatible(baseSnapshot.meetingPolicy,actualPolicy):null;
  const [n]=await tx.select({value:count()}).from(sessions).where(inArray(sessions.status,[...unfinishedStatuses]));
  const {seconds,cost:activeCost}=calculateReservation({available:u.grantedSeconds-u.chargedSeconds-u.reservedSeconds,budget:controlled?reserveBudgetAvailable(g.reserveBudgetMicrousd,g.reserveChargedMicrousd,g.reserveReservedMicrousd):g.publicBudgetMicrousd-g.publicChargedMicrousd-g.publicReservedMicrousd,unfinished:n.value,policy:actualPolicy});

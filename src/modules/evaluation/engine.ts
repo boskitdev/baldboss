@@ -21,8 +21,7 @@ export function evaluate(input:unknown,rubric:RuntimeRubric,evidence:ReadonlySet
  const results=rubric.items.map(i=>seen.get(i.id)??{rubricItemId:i.id,status:"insufficient_evidence" as const,score:null,rationale:"No assessment result received.",evidenceIds:[]});
  const score=coverageBps===10000?Math.round(weighted/10000)/100:null;
  const verdict=score===null?null:rubric.verdictRules.bands.find(b=>score>=b.min&&score<=b.max)?.code??null;
- const urgency=(i:typeof results[number])=>items.get(i.rubricItemId)!.weightBps*(i.score===null?0.75:(100-i.score)/100);
- const priority=results.filter(i=>i.status!=="not_applicable").sort((a,b)=>urgency(b)-urgency(a)).slice(0,rubric.improvementStrategy.maxPriorityImprovements).map(i=>i.rubricItemId);
+ const priority=improvementPriorities(rubric,results);
  return {rubricVersionId:rubric.id,phase:value.phase,items:results,coverageBps,score,verdict,priority,status:score===null?"partial" as const:"complete" as const};
 }
 export function compareEvaluations(a:Evaluation,b:Evaluation){
@@ -35,3 +34,5 @@ export function applyAcceptedChanges(original:z.infer<typeof proposalSchema>,cha
  const copy=proposalSchema.parse(original);for(const c of changes){const key=c.fieldKey;const current=key==="summary"?copy.summary:copy.fields[key]??null;if(current!==c.beforeValue)throw Error("Stale contribution");const after=label.parse(c.afterValue);if(key==="summary")copy.summary=after;else copy.fields[key]=after;}return proposalSchema.parse(copy);
 }
 export function rubricForEvaluation(rubric:RubricContext,config:unknown){return runtimeRubricSchema.parse({...rubric,...z.object({verdictRules:verdictRulesSchema,improvementStrategy:improvementSchema,reportConfig:reportConfigSchema}).parse(config)});}
+
+export function improvementPriorities(rubric:RuntimeRubric,results:{rubricItemId:string;score:number|null;status:string}[]){const weights=new Map(rubric.items.map(i=>[i.id,i.weightBps]));const urgency=(i:typeof results[number])=>(weights.get(i.rubricItemId)??0)*(i.score===null?0.75:(100-i.score)/100);return results.filter(i=>i.status!=="not_applicable"&&weights.has(i.rubricItemId)).sort((a,b)=>urgency(b)-urgency(a)).slice(0,rubric.improvementStrategy.maxPriorityImprovements).map(i=>i.rubricItemId);}
