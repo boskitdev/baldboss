@@ -6,10 +6,14 @@ body { background: #141414; color: #f4f4f5; font-family: Arial, Helvetica, sans-
 button:not(:disabled), select:not(:disabled), summary, a[href], [role="button"]:not([aria-disabled="true"]), [role="menuitem"]:not([aria-disabled="true"]), [role="combobox"]:not([aria-disabled="true"]), [role="option"]:not([aria-disabled="true"]), input:is([type="button"],[type="submit"],[type="reset"],[type="checkbox"],[type="radio"]):not(:disabled) { cursor: pointer; }
 button:disabled, select:disabled, input:is([type="button"],[type="submit"],[type="reset"],[type="checkbox"],[type="radio"]):disabled, [aria-disabled="true"] { cursor: not-allowed; }
 
-/* Empty pre-connect placeholder only. Once the SDK mounts, its normal layout applies until intrinsic video metadata arrives. */
-[data-boss-player]:empty { min-height: 120px; }
-/* Meeting player only: preserve the complete frame without stretching or cropping. */
-[data-boss-player] video { object-fit: contain !important; object-position: center center !important; }
-
-/* With a known intrinsic frame, the inline SDK root follows the measured mount. */
-[data-boss-player][data-intrinsic-frame] > div { width: 100% !important; height: 100% !important; max-height: none !important; }
+/* App owns geometry from entry to close; SDK widgets cannot expand the page. */
+[data-boss-frame] { aspect-ratio: 16 / 9; isolation: isolate; contain: layout paint; overflow: hidden; border-radius: 0 !important; }
+[data-boss-player] { position: absolute; inset: 0; width: 100%; height: 100%; overflow: hidden; border-radius: 0 !important; }
+[data-boss-frame]:not([data-live-frame]):not([data-player-phase="permissionPending"]):not([data-player-phase="permissionBlocked"]):not([data-player-phase="permissionDismissed"]) [data-boss-player] { visibility: hidden; }
+[data-boss-frame][data-live-frame][data-player-phase="readyVideo"] [data-boss-loading],
+[data-boss-frame]:is([data-player-phase="permissionPending"],[data-player-phase="permissionBlocked"],[data-player-phase="permissionDismissed"]) [data-boss-loading] { display: none; }
+[data-boss-frame]:is([data-player-phase="permissionPending"],[data-player-phase="permissionBlocked"],[data-player-phase="permissionDismissed"]) [data-boss-player] { overflow: auto; }
+[data-boss-player] [data-boss-media-path]::before,
+[data-boss-player] [data-boss-media-path]::after { content: none !important; display: none !important; }
+/* This class is assigned only to BaldBoss's inline SDK instance. */
+.baldboss-sdk-root:not([data-boss-player] .baldboss-sdk-root) { visibility: hidden !important; pointer-events: none !important; }

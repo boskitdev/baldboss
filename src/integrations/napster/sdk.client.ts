@@ -24,7 +24,7 @@ export function createNapsterBrowserAdapter(options:Options){
     const grant=connectionSchema.parse(await options.getToken());if(!active)throw Error("Connection canceled");options.onConnectionId(grant.connection.id);return grant.token;
    },{
     layout:{type:"inline",mountContainer:options.mountContainer},
-    style:{view:"rectangle",accentColor:"#facc15"},
+    style:{view:"rectangle",accentColor:"#facc15",className:"baldboss-sdk-root"},
     features:{loadingIndicator:{enabled:false},inactiveTimeout:{enabled:false},controls:{enabled:false},faceTracking:{enabled:false},screenShare:{enabled:false},pictureInPicture:{enabled:false}},
     onSessionStatusChange:status,
     onAvatarReady:yes=>{if(active)options.onAvatarReady?.(yes!==false);},
