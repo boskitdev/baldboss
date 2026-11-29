@@ -25,4 +25,4 @@ export function matchesExtensionWarning(text:string){const s=text.toLowerCase().
 
 // SDK sendCommand does not expose a response identity. This is observed adjacent speech,
 // never a claim of command correlation. No-ID endings cannot satisfy it.
-export function adjacentWarningSpeech(rows:import("./captions").Caption[],sentAt:number){const turns=rows.filter(c=>(c.observedAt??0)>=sentAt&&c.speaker==="boss"&&c.speechStarted);const first=turns[0];return !!first&&!!first.providerTalkId&&first.speechEndTalkId===first.providerTalkId&&first.speechEnded===true&&!first.interrupted&&first.state==="completed"&&!rows.some(c=>c.speaker==="user"&&(c.observedAt??0)>=sentAt&&(c.observedAt??0)<=(first.speechEndedAt??0));}
+export function adjacentWarningSpeech(rows:import("./captions").Caption[],sentAt:number){const turns=rows.filter(c=>(c.observedAt??0)>=sentAt&&c.speaker==="boss"&&c.speechStarted);const first=turns[0];return !!first&&!!first.providerTalkId&&first.speechEndTalkId===first.providerTalkId&&first.speechEnded===true&&!first.interrupted&&!rows.some(c=>c.speaker==="user"&&(c.observedAt??0)>=sentAt&&(c.observedAt??0)<=(first.speechEndedAt??0));}
