@@ -10,7 +10,7 @@ export const connectionSchema=z.object({token:z.string().min(1).max(65536),conne
 const unixSeconds=z.union([z.number().finite().nonnegative().max(253402300799),z.iso.datetime({offset:true}).transform(v=>Date.parse(v)/1000)]);
 export const sessionCoreSchema=z.object({id:providerId,status:z.enum(["pending","started","closed","failed"]),cost:z.number().finite().nonnegative().nullable().optional(),closedAt:unixSeconds.nullable().optional(),startedAt:unixSeconds.nullable().optional(),tags:z.record(z.string(),z.unknown()).nullable().optional()});
 
-export const sessionSchema=sessionCoreSchema.extend({closeReason:z.unknown().optional(),conversation:z.unknown().optional()}).transform(({conversation,closeReason,...core})=>{
+export const sessionSchema=sessionCoreSchema.extend({closeReason:z.unknown().optional(),conversation:z.unknown().optional()}).transform(({conversation,closeReason,...core}):z.infer<typeof sessionCoreSchema>&{conversation?:{items:HistoryTurn[];partial?:{invalidMessages:number;unsupported:number}};historyIssue?:"invalid_history"|"partial_history";closeReason?:string}=>{
  const history=parseConversation(conversation);
  return {...core,...(history?{conversation:history}:{}),historyIssue:conversation!=null&&!history?"invalid_history" as const:history?.partial?"partial_history" as const:undefined,...(typeof closeReason==="string"?{closeReason}:{})};
 });
