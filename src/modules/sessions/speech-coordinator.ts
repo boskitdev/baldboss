@@ -2,22 +2,25 @@ import type {VoiceEvent} from "@/integrations/napster/events";
 export type MediaObservation={muted:boolean;audioMuted:boolean;userTalking:boolean;bossTalking:boolean};
 export type SpeechActivity="unknown"|"idle"|"user"|"boss"|"both"|"preparing"|"interrupted"|"completed";
 export function createSpeechCoordinator(){
- let media:MediaObservation|null=null,userEventAt=0,bossEventAt=0,userEvent=false,bossEvent=false,preparing=false,talkId:string|undefined,terminal:"interrupted"|"completed"|null=null,commandAt:number|null=null,quietAt:number|null=null,generatedAt:number|null=null,generatedId:string|undefined,lastEndedId:string|undefined,operationSequence=0;
+ let media:MediaObservation|null=null,userEventAt=0,bossEventAt=0,userEvent=false,bossEvent=false,preparing=false,talkId:string|undefined,terminal:"interrupted"|"completed"|null=null,commandAt:number|null=null,quietAt:number|null=null,generatedAt:number|null=null,generatedId:string|undefined,lastEndedId:string|undefined,lastEndedGeneratedId:string|undefined,operationSequence=0;
  let operation:{id:number;scope:string;state:"dispatched"|"adjacent_playback"|"ended"|"canceled"|"superseded";sentAt:number;talkId?:string}|null=null;
  const timeout=8000;
  function active(now:number){return {user:media?.userTalking===true||userEvent&&now-userEventAt<1200,boss:media?.bossTalking===true||bossEvent&&now-bossEventAt<1200,preparing:preparing&&now-bossEventAt<timeout||commandAt!==null&&now-commandAt<timeout||generatedAt!==null&&now-generatedAt<timeout};}
  return {
   observe(e:VoiceEvent,now=Date.now()){
+   if(e.type==="transcript"&&e.speaker==="user"&&e.state==="completed"&&e.text.trim()){terminal=null;quietAt=null;return;}
    if(e.type==="transcript"&&e.speaker==="boss"&&e.text.trim()){
     const id=e.providerTalkId??e.providerItemId;
-    if(!media?.bossTalking&&!bossEvent&&(!id||id!==lastEndedId)&&!terminal){if(generatedAt===null||id&&id!==generatedId)generatedAt=now;generatedId=id;quietAt=null;}
+    if(media?.bossTalking||bossEvent){if(id)generatedId=id;return;}
+    if(id&&(id===lastEndedId||id===lastEndedGeneratedId))return;
+    if(!terminal||e.state==="partial"&&!!id&&id!==generatedId){if(generatedAt===null||id&&id!==generatedId)generatedAt=now;generatedId=id;quietAt=null;terminal=null;}
     return;
    }
    if(e.type!=="speech")return;
    if(e.speaker==="user"){userEvent=e.state==="started";userEventAt=now;if(userEvent){quietAt=null;terminal=null;}return;}
    const id=e.providerTalkId??e.providerItemId;
    if(e.state==="preparing"||e.state==="started"){if(id&&id===lastEndedId)return;talkId=id??talkId;bossEventAt=now;preparing=e.state==="preparing";bossEvent=e.state==="started";terminal=null;commandAt=null;generatedAt=null;quietAt=null;if(operation?.state==="dispatched"&&e.state==="started")operation={...operation,state:"adjacent_playback",talkId:id};}
-   else if(!id||!talkId||id===talkId){bossEventAt=now;bossEvent=false;preparing=false;terminal=e.state==="canceled"?"interrupted":"completed";lastEndedId=id??talkId;commandAt=null;generatedAt=null;quietAt=null;if(operation?.state==="adjacent_playback"&&id&&operation.talkId===id)operation={...operation,state:e.state==="canceled"?"canceled":"ended"};}
+   else if(!id||!talkId||id===talkId){bossEventAt=now;bossEvent=false;preparing=false;terminal=e.state==="canceled"?"interrupted":"completed";lastEndedId=id??talkId;lastEndedGeneratedId=generatedId;commandAt=null;generatedAt=null;quietAt=null;if(operation?.state==="adjacent_playback"&&id&&operation.talkId===id)operation={...operation,state:e.state==="canceled"?"canceled":"ended"};}
   },
   sample(next:MediaObservation|null,now=Date.now()){
    const previous=media;media=next;

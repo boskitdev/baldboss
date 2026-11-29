@@ -27,7 +27,7 @@ export function sessionValidationFields(input:unknown){
  const allowed=new Set(["id","status","cost","closedAt","startedAt","tags"]);
  return [...new Set(parsed.error.issues.map(i=>typeof i.path[0]==="string"&&allowed.has(i.path[0])?i.path[0]:"envelope"))];
 }
-export const researchSchema=z.object({claim:text,summary:text,sourceUrl:z.string().max(2048).nullable().optional(),sourceTitle:z.string().max(500).nullable().optional(),retrievedAt:z.iso.datetime().nullable().optional(),providerReference:providerId.nullable().optional(),rubricItemIds:z.array(z.uuid()).max(100).optional()});
+export const researchSchema=z.object({claim:text,summary:text,sourceUrl:z.string().max(2048).nullable().optional(),sourceTitle:z.string().max(500).nullable().optional(),retrievedAt:z.iso.datetime({offset:true}).nullable().optional(),providerReference:providerId.nullable().optional(),rubricItemIds:z.array(z.uuid()).max(100).optional()});
 export function normalizeResearch(value:unknown){
  const x=researchSchema.parse(value);let sourceUrl:string|null=null;
  if(x.sourceUrl){try{const u=new URL(x.sourceUrl);if(["https:","http:"].includes(u.protocol)&&!u.username&&!u.password)sourceUrl=u.href;}catch{}}
