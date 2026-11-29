@@ -86,7 +86,7 @@ if(["invalid_history","not_available"].includes(known.history_status)){const imp
 
 const maintained=spawnSync(process.execPath,["--conditions=react-server","--import","tsx","scripts/maintain-meeting-runtime.ts"],{stdio:"inherit",env:e,timeout:120000});
 if(maintained.status!==0)throw Error("Runtime configuration maintenance failed");
-const lineup=spawnSync(process.execPath,["--conditions=react-server","--import","tsx","scripts/provision-five-bosses.ts"],{stdio:"inherit",env:e,timeout:180000});if(lineup.status!==0)throw Error("Lineup provisioning incomplete");
+const lineup=spawnSync(process.execPath,["--conditions=react-server","--import","tsx","scripts/refresh-launch-catalog.ts"],{stdio:"inherit",env:e,timeout:180000});if(lineup.status!==0)throw Error("Catalog asset verification incomplete");
 const catalogBrowser=spawnSync(process.execPath,["scripts/verify-catalog-browser.mjs","--real"],{stdio:"inherit",env:{PATH:e.PATH,HOME:e.HOME,TMPDIR:e.TMPDIR??"/tmp"},timeout:120000});if(catalogBrowser.status!==0)throw Error("Real catalog browser verification failed");
 
 const q=new URL(e.QSTASH_URL??"https://qstash.upstash.io");if(q.protocol!=="https:"||!/^qstash(?:-[a-z0-9-]+)?\.upstash\.io$/.test(q.hostname)||q.username||q.password||q.port||q.search||q.hash||q.pathname!=="/")throw Error("Invalid scheduler origin");
