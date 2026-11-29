@@ -12,7 +12,7 @@ async function run(){
  const production=process.env.VERCEL_ENV==="production"&&process.env.VERCEL_GIT_REPO_OWNER==="boskitdev"&&process.env.VERCEL_GIT_REPO_SLUG==="baldboss"&&process.env.BALDBOSS_PREVIEW_ISOLATED!=="1"&&process.env.BALDBOSS_RUN_DB_TESTS!=="1"&&["ep-dawn-breeze-bbmk6a0n.c-15.us-east-1.aws.neon.tech","ep-dawn-breeze-bbmk6a0n-pooler.c-15.us-east-1.aws.neon.tech"].includes(new URL(process.env.DATABASE_URL??"https://invalid").hostname);
  if(!production&&stagingConfigurationIssue()!==null)throw Error("Exact staging or locked production only");
  const db=getDatabase(),api=getNapsterReadClient();const [g]=await db.select().from(appConfig).where(eq(appConfig.id,"global"));
- if(!g||g.liveEnabled||(g.usagePolicy as {controlledTestEnabled?:boolean}).controlledTestEnabled===true||g.reserveReservedMicrousd!==0n||g.publicReservedMicrousd!==0n||!stagingHandoffVerified(g.usagePolicy))throw Error("Catalog environment not locked and settled");
+ if(!g||g.liveEnabled||(g.usagePolicy as {controlledTestEnabled?:boolean}).controlledTestEnabled===true||g.reserveReservedMicrousd!==0n||g.publicReservedMicrousd!==0n||(production?(g.usagePolicy as {stagingHandoff?:{productionBudgetLocked?:boolean};publicExecution?:unknown}).stagingHandoff?.productionBudgetLocked!==true||(g.usagePolicy as {publicExecution?:unknown}).publicExecution!=null:!stagingHandoffVerified(g.usagePolicy)))throw Error("Catalog environment not locked and settled");
  await verifyClearProviderInventory(api.listSessions);
  // Apply only the owner-requested metadata correction on the exact untouched publication revision.
  const [original]=await db.select().from(bosses).where(eq(bosses.id,STAGING_BOSS));
