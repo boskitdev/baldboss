@@ -12,7 +12,7 @@ export const sessionCoreSchema=z.object({id:providerId,status:z.enum(["pending",
 
 export const sessionSchema=sessionCoreSchema.extend({closeReason:z.unknown().optional(),conversation:z.unknown().optional()}).transform(({conversation,closeReason,...core})=>{
  const history=parseConversation(conversation);
- return {...core,...(history?{conversation:history}:{}),...(conversation!=null&&!history?{historyIssue:"invalid_history" as const}:history?.partial?{historyIssue:"partial_history" as const}:{}),...(typeof closeReason==="string"?{closeReason}:{})};
+ return {...core,...(history?{conversation:history}:{}),historyIssue:conversation!=null&&!history?"invalid_history" as const:history?.partial?"partial_history" as const:undefined,...(typeof closeReason==="string"?{closeReason}:{})};
 });
 export function isSettled(s:z.infer<typeof sessionCoreSchema>){return s.status==="closed"&&typeof s.cost==="number"&&Number.isFinite(s.cost)&&s.cost>=0&&typeof s.closedAt==="number"&&s.closedAt>0;}
 export function verifiedSettlement(s:z.infer<typeof sessionCoreSchema>,connectionId:string,sessionId:string){
