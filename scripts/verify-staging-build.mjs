@@ -27,6 +27,20 @@ if(e.VERCEL_ENV==="preview"&&e.VERCEL_GIT_COMMIT_REF==="product-completion"&&e.B
  process.exit(0);
 }
 
+// Owner-authorized production catalog rollout only. No admission or provider mutation.
+if(e.VERCEL_ENV==="production"){
+ const allowed=["ep-dawn-breeze-bbmk6a0n.c-15.us-east-1.aws.neon.tech","ep-dawn-breeze-bbmk6a0n-pooler.c-15.us-east-1.aws.neon.tech"];
+ if(e.VERCEL_GIT_REPO_OWNER!=="boskitdev"||e.VERCEL_GIT_REPO_SLUG!=="baldboss"||e.BALDBOSS_PREVIEW_ISOLATED==="1"||e.BALDBOSS_RUN_DB_TESTS==="1"||!allowed.includes(new URL(e.DATABASE_URL??"").hostname)||!allowed.includes(new URL(e.DATABASE_URL_UNPOOLED??e.DATABASE_URL??"").hostname))throw Error("Unexpected production database or repository");
+ const productionSql=neon(e.DATABASE_URL);
+ const [state]=await productionSql`select live_enabled,public_reserved_microusd,reserve_reserved_microusd,usage_policy->'stagingHandoff'->>'productionBudgetLocked' as locked,(select count(*)::int from bosses where status='published') as bosses,(select count(*)::int from sessions where status in ('pending','active','disconnected','ending')) as unfinished from app_config where id='global'`;
+ if(!state||state.live_enabled||state.locked!=="true"||String(state.public_reserved_microusd)!=="0"||String(state.reserve_reserved_microusd)!=="0"||state.bosses!==6||state.unfinished!==0)throw Error("Production catalog rollout requires locked, settled six-Boss state");
+ for(const [cmd,args] of [["npm",["run","db:check"]],["npm",["run","db:migrate"]],["npm",["run","db:verify"]],[process.execPath,["--conditions=react-server","--import","tsx","scripts/refresh-launch-catalog.ts"]]]){
+  const result=spawnSync(cmd,args,{stdio:"inherit",env:e,timeout:180000});if(result.status!==0)throw Error("Production catalog migration/readback failed: "+args[1]);
+ }
+ console.log("BALDBOSS_PRODUCTION_CATALOG_READY "+JSON.stringify({sixBosses:true,admissionEnabled:false,providerHardBound:false,productionMigrationVerified:true}));
+ process.exit(0);
+}
+
 if(e.VERCEL_ENV!=="preview"||e.VERCEL_GIT_COMMIT_REF!=="live-hardening"||e.BALDBOSS_LIVE_STAGING!=="1")process.exit(0);
 if(e.VERCEL_GIT_REPO_OWNER!=="boskitdev"||e.VERCEL_GIT_REPO_SLUG!=="baldboss"||e.VERCEL_BRANCH_URL!=="baldboss-git-live-hardening-boskit.vercel.app"||e.BALDBOSS_PREVIEW_ISOLATED!=="1"||e.BALDBOSS_DEADLINE_URL!=="https://baldboss-git-live-hardening-boskit.vercel.app/api/internal/deadline")throw Error("Invalid staging metadata");
 const db=new URL(e.DATABASE_URL??"");if(!["ep-long-truth-bb53huab-pooler.c-15.us-east-1.aws.neon.tech","ep-long-truth-bb53huab.c-15.us-east-1.aws.neon.tech"].includes(db.hostname))throw Error("Unexpected database");
