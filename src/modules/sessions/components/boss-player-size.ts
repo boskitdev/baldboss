@@ -30,7 +30,7 @@ export function observeBossPlayerSize(mount:HTMLElement){
    el.dataset.bossMediaPath="true";
    const root=el.getRootNode();
    if(root instanceof ShadowRoot&&!shadowStyles.has(root)){const sheet=document.createElement("style");sheet.textContent='[data-boss-media-path]::before,[data-boss-media-path]::after{content:none!important;display:none!important}';root.append(sheet);shadowStyles.set(root,sheet);}
-   for(const [k,v] of Object.entries({"position":"absolute","inset":"0","width":"100%","height":"100%","max-width":"none","max-height":"none","min-width":"0","min-height":"0","aspect-ratio":"auto","border-radius":"0","border":"0","padding":"0","margin":"0","transform":"none","filter":"none","backdrop-filter":"none","mask-image":"none","clip-path":"none","box-shadow":"none","opacity":"1","z-index":"1","background":"transparent"}))set(el,k,v);
+   for(const [k,v] of Object.entries({"position":"absolute","inset":"0","width":"100%","height":"100%","max-width":"none","max-height":"none","min-width":"0","min-height":"0","aspect-ratio":"auto","border-radius":"0","border":"0","padding":"0","margin":"0","transform":"none","filter":"none","backdrop-filter":"none","mask-image":"none","clip-path":"none","box-shadow":"none","opacity":"1","z-index":"2147483646","background":"transparent"}))set(el,k,v);
   }
   set(video,"object-fit","contain");set(video,"object-position","center center");set(video,"display","block");
  };

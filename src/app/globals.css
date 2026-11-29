@@ -8,7 +8,7 @@ button:disabled, select:disabled, input:is([type="button"],[type="submit"],[type
 
 /* App owns geometry from entry to close; SDK widgets cannot expand the page. */
 [data-boss-frame] { aspect-ratio: 16 / 9; isolation: isolate; contain: layout paint; overflow: hidden; border-radius: 0 !important; }
-[data-boss-player] { position: absolute; inset: 0; width: 100%; height: 100%; overflow: hidden; border-radius: 0 !important; }
+[data-boss-player] { isolation: isolate; position: absolute; inset: 0; width: 100%; height: 100%; overflow: hidden; border-radius: 0 !important; }
 [data-boss-frame]:not([data-live-frame]):not([data-player-phase="permissionPending"]):not([data-player-phase="permissionBlocked"]):not([data-player-phase="permissionDismissed"]) [data-boss-player] { visibility: hidden; }
 [data-boss-frame][data-live-frame][data-player-phase="readyVideo"] [data-boss-loading],
 [data-boss-frame]:is([data-player-phase="permissionPending"],[data-player-phase="permissionBlocked"],[data-player-phase="permissionDismissed"]) [data-boss-loading] { display: none; }
