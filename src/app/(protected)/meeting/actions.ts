@@ -2,7 +2,7 @@
 import {assertStagingRequest} from "@/modules/sessions/execution-request.server";
 import {stagingDeployment} from "@/modules/sessions/execution-policy";
 import {requireUser,requireSessionOwner} from "@/common/server/auth";
-import {reserveControlledSession} from "@/modules/sessions/admission.server";
+import {admitSession,reserveControlledSession} from "@/modules/sessions/admission.server";
 import {protectPendingAdmission,cleanupExpiredUnboundAdmissions,issueControlledConnection,confirmControlledReady,endControlledSession,recoverClosedHistory} from "@/modules/sessions/connection.server";
 import {runtimeRubricSchema} from "@/modules/evaluation/engine";
 import {readEndingState} from "@/modules/sessions/ending-state";
@@ -53,3 +53,5 @@ export async function challengeVerdict(id:string,endingId:string,key:string){
  // The browser may request earlier completion only within the already reserved
  // grace window. The server independently checks stage, target and row version.
  export async function completeConversationalTarget(id:string,version:number,key:string,target:string){const u=await requireUser();await assertStagingRequest();const s=await requireSessionOwner(z.uuid().parse(id));const ctx=s.contextState as {stageTargetAt?:string;extensionDecision?:unknown};if(s.status!=="active"||s.rowVersion!==version||s.processingState!=="idle"||ctx.extensionDecision||ctx.stageTargetAt!==target||Date.parse(target)>Date.now()||!s.stageDeadlineAt||s.stageDeadlineAt<=new Date())throw Error("Conversational target not ready");if(s.currentStage==="pitch")await beginPitchCapture(u.id,s.id,version,key);else if(s.currentStage==="improvement")await freezeRevision(u.id,s.id,version,key);else throw Error("Conversational target unavailable");}
+
+export async function startMeeting(input:unknown,restricted:boolean){const parsed=z.object({bossId:z.uuid(),brief:z.string().max(16000).optional(),admissionKey:z.string().min(16).max(128),consent:z.literal(true)}).strict().safeParse(input);if(!parsed.success)return {error:"Please confirm meeting consent."};const {consent,...data}=parsed.data;void consent;if(restricted===true)return startControlledMeeting(data);const u=await requireUser();try{await admitSession(u.id,data);return {error:"Meetings are currently unavailable."};}catch{return {error:"Meetings are currently unavailable."};}}

@@ -5,7 +5,7 @@ import {getDatabase} from "@/integrations/database/client.server";
 import {bosses,rubrics,rubricVersions} from "@/integrations/database/schema";
 export async function loadPublishedBossCatalog(){
  const list=await getDatabase().select({id:bosses.id,displayName:bosses.displayName,description:bosses.description,specialization:bosses.specialization,isDefault:bosses.isDefault}).from(bosses).innerJoin(rubricVersions,eq(bosses.rubricVersionId,rubricVersions.id)).innerJoin(rubrics,eq(rubricVersions.rubricId,rubrics.id)).where(and(eq(bosses.status,"published"),eq(rubricVersions.status,"published"),eq(rubrics.status,"published"))).orderBy(desc(bosses.isDefault),asc(bosses.displayName),asc(bosses.id));
- return {defaultBoss:list.find(b=>b.isDefault)??null,bosses:list};
+ const safe=list.map(b=>({...b,portraitUrl:'/portraits/'+b.id+'.webp'}));return {defaultBoss:safe.find(b=>b.isDefault)??null,bosses:safe};
 }
 export async function loadPublishedBoss(id:string){
  if(!z.uuid().safeParse(id).success)return null;
