@@ -31,7 +31,7 @@ function observeCaption(rows:Caption[],event:VoiceEvent,generation="current",now
  let i=exact;
  // A single recent unresolved speech placeholder is safe to associate even when
  // assistant text arrived in between. Never attach to a completed or ambiguous turn.
- if(i<0)i=unique(c=>c.speechStarted===true&&!c.providerItemId&&!c.interrupted&&c.state!=="completed"&&(!talk||!c.providerTalkId||c.providerTalkId===talk)&&!rows.slice(rows.indexOf(c)+1).some(x=>x.speaker===speaker&&(x.text||x.speechStarted)));
+ if(i<0)i=unique(c=>c.speechStarted===true&&!c.providerItemId&&!c.interrupted&&c.state!=="completed"&&(!talk||!c.providerTalkId||c.providerTalkId===talk)&&!rows.slice(rows.indexOf(c)+1).some(x=>x.speaker==="user"&&(x.text||x.speechStarted)));
  if(i<0&&adjacent>=0){const c=rows[adjacent];if(c.state!=="completed"&&(!id||!c.providerItemId)&&!c.interrupted&&(!c.speechEnded||event.state==="completed"&&!!c.text&&event.text.startsWith(c.text)))i=adjacent;}
  if(i>=0){const c=rows[i];if(c.state==="completed")return rows;const value=event.state==="completed"?event.text||c.text:event.text.startsWith(c.text)?event.text:c.text+event.text;return patch(i,{...(id?{providerItemId:id}:{}),...(talk?{providerTalkId:talk}:{}),...(event.contentIndex!==undefined?{contentIndex:event.contentIndex}:{}),previousItemId:event.previousItemId??c.previousItemId,responseId:event.responseId??c.responseId,providerSequence:event.providerSequence??c.providerSequence,providerTimestamp:event.providerTimestamp??c.providerTimestamp,...(event.proactive?{proactive:true}:{}),text:value.slice(0,16000),state:event.state==="completed"?"completed":c.state});}
  if(!event.text.trim())return rows;

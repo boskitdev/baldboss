@@ -26,7 +26,7 @@ export function observeBossPlayerSize(mount:HTMLElement){
   if(closed)return;
   const candidates=findVideos(mount);
   const visible=candidates.filter(v=>v.getClientRects().length>0&&getComputedStyle(v).visibility!=="hidden");
-  const next=visible.find(v=>v.videoWidth>0&&v.videoHeight>0)??visible[0]??null;
+  const live=visible.filter(v=>v.srcObject instanceof MediaStream&&v.srcObject.getVideoTracks().some(t=>t.readyState==="live"));const next=live.find(v=>v.videoWidth>0&&v.videoHeight>0)??live[0]??null;
   if(next!==video){
    if(video)for(const event of events)video.removeEventListener(event,sync);
    video=next;
