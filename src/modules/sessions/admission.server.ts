@@ -21,7 +21,7 @@ async function reserve(ownerId:string,input:unknown,policy:ReservationPolicy|nul
  if(!g||(!fixture&&!controlled&&!publicReleaseReady(g)))throw Error("Live admission disabled: provider safety gate");
  const publicLive=!fixture&&!controlled,live=controlled||publicLive;
  const [u]=await tx.select().from(users).where(eq(users.id,ownerId)).for("update");if(!u||u.status!=="active")throw Error("Account unavailable");
- const supervised=controlled?readSupervised(g.usagePolicy):null;
+ const supervised=controlled?readSupervised(g.usagePolicy,u.clerkUserId,v.bossId):null;
  if(controlled&&(!supervised||!controlledReady(g.usagePolicy,u.clerkUserId,v.bossId)))throw Error("Controlled test admission unavailable");
 
 
@@ -32,7 +32,8 @@ async function reserve(ownerId:string,input:unknown,policy:ReservationPolicy|nul
  const [b]=await tx.select().from(bosses).where(and(eq(bosses.id,v.bossId),controlled?inArray(bosses.status,["draft","published"]):eq(bosses.status,"published"))).for("share");if(!b||!b.rubricVersionId)throw Error("Published Boss required");
  if(publicLive&&(b.researchConfig as {syncStatus?:string;verifiedMapping?:boolean}).syncStatus!=="matched")throw Error("Provider configuration not verified");
  if(publicLive&&((b.researchConfig as {verifiedMapping?:boolean}).verifiedMapping!==true||!b.avatarRef))throw Error("Provider mapping not verified");
- if(controlled&&(!authorizedRegistryRevision(g.usagePolicy,b)||(b.researchConfig as {syncStatus?:string}).syncStatus!=="matched"))throw Error("Provider configuration not verified");
+ if(controlled&&(g.usagePolicy as {supervisedRoster?:unknown}).supervisedRoster!==undefined&&(b.status!=="published"||(b.researchConfig as {verifiedMapping?:boolean}).verifiedMapping!==true||!b.avatarRef))throw Error("Published verified Boss required");
+ if(controlled&&(!authorizedRegistryRevision(g.usagePolicy,b,u.clerkUserId)||(b.researchConfig as {syncStatus?:string}).syncStatus!=="matched"))throw Error("Provider configuration not verified");
  const {rubric}=await loadAssignedRubric(tx,b.rubricVersionId);
  const baseSnapshot=buildBossSnapshot(b,rubric,g.meetingPolicy);
  const actualPolicy=supervised?activeReservation(supervised.mode,process.env.BALDBOSS_TEST_RESERVATION_POLICY,baseSnapshot.meetingPolicy):publicLive?publicReservation(baseSnapshot.meetingPolicy):reservationPolicy.parse(policy);
@@ -44,7 +45,7 @@ async function reserve(ownerId:string,input:unknown,policy:ReservationPolicy|nul
  const cost=clock?BigInt(Math.ceil(outerSeconds/actualPolicy.billingGranularitySeconds)*actualPolicy.billingGranularitySeconds)*BigInt(actualPolicy.costMicrousdPerSecond):activeCost;
  if(clock&&cost>(controlled?reserveBudgetAvailable(g.reserveBudgetMicrousd,g.reserveChargedMicrousd,g.reserveReservedMicrousd):g.publicBudgetMicrousd-g.publicChargedMicrousd-g.publicReservedMicrousd))throw Error("Insufficient outer financial reserve");
  const expiresAt=clock?pendingAdmissionDeadline(now):new Date(now.getTime()+outerSeconds*1000);
- const pinnedUsage={...g.usagePolicy as Record<string,unknown>};delete pinnedUsage.schedulerAccounting;delete pinnedUsage.supervisedTest;delete pinnedUsage.liveExecution;delete pinnedUsage.stagingHandoff;delete pinnedUsage.publicExecution;
+ const pinnedUsage={...g.usagePolicy as Record<string,unknown>};delete pinnedUsage.schedulerAccounting;delete pinnedUsage.supervisedTest;delete pinnedUsage.supervisedRoster;delete pinnedUsage.liveExecution;delete pinnedUsage.stagingHandoff;delete pinnedUsage.publicExecution;
  const snapshot={...baseSnapshot,meetingPolicy:supervised?.mode==="smoke"?{...baseSnapshot.meetingPolicy,pitchMaxExtensions:0}:baseSnapshot.meetingPolicy,usagePolicy:pinnedUsage,reservationPolicy:actualPolicy,...(duration?{effectiveDuration:duration}:{}),providerMode:fixture?"isolated-test":"napster",...(publicLive?{executionMode:"public",meetingClock:clock}:{}),...(supervised?{supervisedMode:supervised.mode,supervisedRiskRevision:SUPERVISED_RISK_REVISION,meetingClock:clock}:{})};
  const [s]=await tx.insert(sessions).values({userId:ownerId,bossId:b.id,rubricVersionId:rubric.id,admissionKey:v.admissionKey,initialBrief:v.brief??null,configSnapshot:snapshot,reservedSeconds:seconds,reservedCostMicrousd:cost,budgetPool:controlled?"reserve":"public",expiresAt,contextState:{...(clock?{pendingAdmissionDeadlineAt:expiresAt.toISOString()}:{}),researchCheckpoint:{state:baseSnapshot.boss.research.enabled?"eligible":"not_requested"}}}).returning();
  await tx.insert(usageLedger).values({userId:ownerId,sessionId:s.id,entryType:"reserve",reservedDeltaSeconds:seconds,reservedDeltaMicrousd:cost,budgetPool:controlled?"reserve":"public",idempotencyKey:"reserve:"+s.id,reasonCode:"admission",reason:"Session reservation"});
