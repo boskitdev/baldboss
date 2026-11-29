@@ -9,6 +9,9 @@ import {pinnedStagePlan} from "@/config/stage-plan";
 import {stagingRequest} from "@/modules/sessions/execution-request.server";
 import {requireSessionOwner,requireUser} from "@/common/server/auth";
 import Link from "next/link";
+import {redirect,RedirectType} from "next/navigation";
+import {canReturnFromMeeting,meetingReturnHref} from "@/modules/sessions/meeting-navigation";
+import {loadPublishedBoss} from "@/modules/bosses/catalog.server";
 import {getPinnedBossName} from "@/modules/bosses/configuration";
 import {meetingPolicySchema} from "@/config/policies";
 import {proposalSchema,runtimeRubricSchema} from "@/modules/evaluation/engine";
@@ -22,6 +25,7 @@ import {contextChecklist} from "@/modules/sessions/context-checklist";
 import {meetingTiming,pendingAdmissionAt} from "@/modules/sessions/meeting-clock";
 import {controlledReady,isSmoke} from "@/modules/sessions/controlled-policy";
 export default async function Meeting({params,searchParams}:{params:Promise<{sessionId:string}>;searchParams:Promise<{diagnostics?:string}>}){const {sessionId}=await params,s=await requireSessionOwner(sessionId),u=await requireUser(),db=getDatabase();
+ if(canReturnFromMeeting(s)){const room=await loadPublishedBoss(s.bossId);redirect(meetingReturnHref(s,!!room),RedirectType.replace);}
  const [g]=await db.select().from(appConfig).where(eq(appConfig.id,"global"));const rubric=runtimeRubricSchema.parse((s.configSnapshot as {rubric:unknown}).rubric);
  const a=await db.select().from(assessments).where(eq(assessments.sessionId,s.id)).orderBy(desc(assessments.revisionNo));const items=a.length?await db.select().from(assessmentItems).where(inArray(assessmentItems.assessmentId,a.map(x=>x.id))):[];
  const c=await db.select().from(contributions).where(eq(contributions.sessionId,s.id));const research=await db.select({id:researchFindings.id,claim:researchFindings.claim,summary:researchFindings.summary,sourceUrl:researchFindings.sourceUrl,sourceTitle:researchFindings.sourceTitle,verificationStatus:researchFindings.verificationStatus}).from(researchFindings).where(eq(researchFindings.sessionId,s.id));
