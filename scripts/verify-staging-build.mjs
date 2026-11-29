@@ -85,6 +85,7 @@ if(["invalid_history","not_available"].includes(known.history_status)){const imp
 
 const maintained=spawnSync(process.execPath,["--conditions=react-server","--import","tsx","scripts/maintain-meeting-runtime.ts"],{stdio:"inherit",env:e,timeout:120000});
 if(maintained.status!==0)throw Error("Runtime configuration maintenance failed");
+const lineup=spawnSync(process.execPath,["--conditions=react-server","--import","tsx","scripts/provision-five-bosses.ts"],{stdio:"inherit",env:e,timeout:180000});if(lineup.status!==0)throw Error("Lineup provisioning incomplete");
 
 const q=new URL(e.QSTASH_URL??"https://qstash.upstash.io");if(q.protocol!=="https:"||!/^qstash(?:-[a-z0-9-]+)?\.upstash\.io$/.test(q.hostname)||q.username||q.password||q.port||q.search||q.hash||q.pathname!=="/")throw Error("Invalid scheduler origin");
 const qr=await fetch(q.origin+"/v2/schedules",{headers:{Authorization:"Bearer "+e.QSTASH_TOKEN},redirect:"error",signal:AbortSignal.timeout(10000)});
