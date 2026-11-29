@@ -74,9 +74,9 @@ export function accumulateCaption(rows:Caption[],event:VoiceEvent,generation="cu
 }
 export function visibleConversation(rows:Caption[],now:number){
  const pending=rows.findIndex(c=>c.speaker==="user"&&c.speechStarted&&!c.text&&now-(c.speechEndedAt??c.observedAt??now)<REORDER_MS);
- return (pending<0?rows:rows.slice(0,pending+1)).filter(c=>!c.provisional&&(c.text||c.speaker==="user"&&c.speechStarted&&now-(c.speechEndedAt??c.observedAt??now)<TURN_MATCH_MS));
+ return rows.filter((c,i)=>!c.provisional&&(pending<0||i<=pending||c.speaker==="user")&&(c.text||c.speaker==="user"&&c.speechStarted&&now-(c.speechEndedAt??c.observedAt??now)<TURN_MATCH_MS));
 }
-export function provisionalConversation(rows:Caption[]){return rows.filter(c=>c.provisional&&c.text);}
+export function provisionalConversation(rows:Caption[],now=Date.now()){const visible=new Set(visibleConversation(rows,now).map(c=>c.key));return rows.filter(c=>c.text&&!visible.has(c.key));}
 export function activeBossCaption(rows:Caption[],bossTalking:boolean,now:number,wordsPerMinute=150){
  if(!bossTalking)return undefined;
  const active=rows.findLast(c=>c.speaker==="boss"&&c.speechStarted);

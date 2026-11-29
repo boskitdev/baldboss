@@ -24,9 +24,8 @@ export function createNapsterBrowserAdapter(options:Options){
     const grant=connectionSchema.parse(await options.getToken());if(!active)throw Error("Connection canceled");options.onConnectionId(grant.connection.id);return grant.token;
    },{
     layout:{type:"inline",mountContainer:options.mountContainer},
-    button:{enabled:false},
     style:{view:"rectangle",accentColor:"#facc15"},
-    features:{inactiveTimeout:{enabled:false},controls:{enabled:false},faceTracking:{enabled:false},screenShare:{enabled:false},pictureInPicture:{enabled:false}},
+    features:{loadingIndicator:{enabled:false},inactiveTimeout:{enabled:false},controls:{enabled:false},faceTracking:{enabled:false},screenShare:{enabled:false},pictureInPicture:{enabled:false}},
     onSessionStatusChange:status,
     onAvatarReady:yes=>{if(active)options.onAvatarReady?.(yes!==false);},
     onInactivityStatusChange:isInactive=>{if(active)options.onDiagnostic?.(isInactive?"sdk_inactive":"sdk_active");},

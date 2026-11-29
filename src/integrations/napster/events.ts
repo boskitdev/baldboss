@@ -1,6 +1,12 @@
 import { z } from "zod";
-const correlation=z.object({item_id:z.string().max(200).nullish(),talk_id:z.string().max(200).nullish(),previous_item_id:z.string().max(200).nullish(),response_id:z.string().max(200).nullish(),content_index:z.number().int().nonnegative().nullish(),sentence_index:z.number().int().nonnegative().nullish(),sequence:z.number().int().nonnegative().nullish(),timestamp:z.number().finite().nullish()});
-const eventSchema=z.object({event:z.string().max(120),data:z.object({state:z.string().optional(),item_id:z.string().max(200).optional(),talk_id:z.string().max(200).optional(),content_index:z.number().int().nonnegative().optional(),sentence_index:z.number().int().nonnegative().nullable().optional(),reason:z.string().max(120).optional(),message:correlation.extend({action:z.string().optional(),role:z.string().optional(),content:z.string().max(16000).optional()}).optional(),previous_item_id:z.string().max(200).nullish(),response_id:z.string().max(200).nullish(),sequence:z.number().int().nonnegative().nullish(),timestamp:z.number().finite().nullish()}).optional()});
+// A recognized transcript must never be rejected because optional provider
+// correlation metadata is absent, null, or uses an unfamiliar representation.
+const correlation=z.object({item_id:z.unknown().optional(),talk_id:z.unknown().optional(),previous_item_id:z.unknown().optional(),response_id:z.unknown().optional(),content_index:z.unknown().optional(),sentence_index:z.unknown().optional(),sequence:z.unknown().optional(),timestamp:z.unknown().optional()});
+const eventSchema=z.object({event:z.string().max(120),data:correlation.extend({state:z.unknown().optional(),reason:z.unknown().optional(),message:z.unknown().optional()}).nullish()});
+const messageSchema=correlation.extend({action:z.unknown().optional(),role:z.unknown().optional(),content:z.unknown().optional()});
+const identity=(x:unknown)=>typeof x==="string"&&x.length>0&&x.length<=200?x:undefined;
+const index=(x:unknown)=>typeof x==="number"&&Number.isSafeInteger(x)&&x>=0?x:undefined;
+const time=(x:unknown)=>typeof x==="number"&&Number.isFinite(x)?x:typeof x==="string"&&/^\d{4}-\d{2}-\d{2}T/.test(x)&&Number.isFinite(Date.parse(x))?Date.parse(x):undefined;
 export type VoiceEvent =
  | {type:"connection";state:"ready"|"failed"}
  | {type:"speech";speaker:"user"|"boss";state:"started"|"ended"|"canceled"|"preparing";providerItemId?:string;providerTalkId?:string;sentenceIndex?:number;reason?:string;observation?:"getter";proactive?:boolean}
@@ -9,11 +15,11 @@ export function normalizeVoiceEvent(raw:unknown):VoiceEvent|null{
  const p=eventSchema.safeParse(raw);if(!p.success)return null;
  const {event,data}=p.data;
  if(event==="avatar_state_changed"&&(data?.state==="ready"||data?.state==="failed"))return {type:"connection",state:data.state};
- if(event==="speech_started"||event==="speech_ended"||event==="speech_stopped")return {type:"speech",speaker:"user",state:event==="speech_started"?"started":"ended",providerItemId:data?.item_id};
- if(event==="talk_state_changed"&&(data?.state==="started"||data?.state==="ended"||data?.state==="canceled"||data?.state==="preparing"||data?.state==="in_progress"))return {type:"speech",speaker:"boss",state:data.state==="in_progress"?"started":data.state,providerItemId:data.talk_id,...(data.talk_id?{providerTalkId:data.talk_id}:{}),...(typeof data.sentence_index==="number"?{sentenceIndex:data.sentence_index}:{}),...(data.reason?{reason:data.reason}:{})};
- const m=data?.message;
+ if(event==="speech_started"||event==="speech_ended"||event==="speech_stopped")return {type:"speech",speaker:"user",state:event==="speech_started"?"started":"ended",providerItemId:identity(data?.item_id)};
+ if(event==="talk_state_changed"&&(data?.state==="started"||data?.state==="ended"||data?.state==="canceled"||data?.state==="preparing"||data?.state==="in_progress"))return {type:"speech",speaker:"boss",state:data.state==="in_progress"?"started":data.state,providerItemId:identity(data.talk_id),providerTalkId:identity(data.talk_id),sentenceIndex:index(data.sentence_index),reason:typeof data.reason==="string"?data.reason.slice(0,120):undefined};
+ const parsed=messageSchema.safeParse(data?.message);const m=parsed.success?parsed.data:undefined;
  // Both SDK MessageAction values are browser observations. Neither is authoritative REST history.
- if(event==="message_received"&&(m?.action==="delta"||m?.action==="completed")&&(m.role==="assistant"||m.role==="user")&&typeof m.content==="string")return {type:"transcript",speaker:m.role==="assistant"?"boss":"user",state:m.action==="completed"?"completed":"partial",text:m.content,providerItemId:data?.item_id??m.item_id??undefined,providerTalkId:data?.talk_id??m.talk_id??undefined,contentIndex:data?.content_index??m.content_index??undefined,previousItemId:data?.previous_item_id??m.previous_item_id??undefined,responseId:data?.response_id??m.response_id??undefined,providerSequence:data?.sequence??m.sequence??undefined,providerTimestamp:data?.timestamp??m.timestamp??undefined};
+ if(event==="message_received"&&(m?.action==="delta"||m?.action==="completed")&&(m.role==="assistant"||m.role==="user")&&typeof m.content==="string")return {type:"transcript",speaker:m.role==="assistant"?"boss":"user",state:m.action==="completed"?"completed":"partial",text:m.content.slice(0,16000),providerItemId:identity(data?.item_id)??identity(m.item_id),providerTalkId:identity(data?.talk_id)??identity(m.talk_id),contentIndex:index(data?.content_index)??index(m.content_index),previousItemId:identity(data?.previous_item_id)??identity(m.previous_item_id),responseId:identity(data?.response_id)??identity(m.response_id),providerSequence:index(data?.sequence)??index(m.sequence),providerTimestamp:time(data?.timestamp)??time(m.timestamp)};
  return null;
 }
 export function createScopedEventSink(connectionId:string,emit:(event:VoiceEvent)=>void){
