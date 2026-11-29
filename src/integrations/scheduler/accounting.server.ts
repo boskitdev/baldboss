@@ -31,7 +31,7 @@ export async function reconcileSchedulerOperations(){
   let id=o.messageId;try{
    if(!id){const response=await request("/v2/logs?label="+encodeURIComponent(schedulerLabel(o.job))+"&label="+encodeURIComponent(legacySchedulerLabel(o.job)));if(!response.ok)continue;const recovered=recoverPublishedId(await response.json());if(!recovered)continue;id=recovered;await mutateScheduler(l=>acknowledge(l,o.job,recovered));}
    const [s]=await withDatabase(db=>db.select().from(sessions).where(eq(sessions.id,o.job.sessionId)));
-   const obsolete=!!s?.reconciledAt||!!(s?.status==="active"&&o.job.tickAt!==undefined&&!currentSchedulerTick(s,o.job));
+   const currentLive=(s?.contextState as {live?:{generation?:string}}|undefined)?.live;const obsolete=!!s?.reconciledAt||!!(currentLive&&currentLive.generation!==o.job.generation)||!!(s?.status==="active"&&o.job.tickAt!==undefined&&!currentSchedulerTick(s,o.job));
    if(obsolete&&o.state!=="cancel_requested"){const r=await request("/v2/messages/"+encodeURIComponent(id),"DELETE");if(r.ok||r.status===404)await mutateScheduler(l=>{const a=l.allocations[o.job.sessionId];const current=Object.values(a?.operations??{}).find(x=>x.messageId===id);if(current&&!terminal(current.state))current.state="cancel_requested";});}
    if(!id)continue;const messageId=id;const response=await request("/v2/logs?messageId="+encodeURIComponent(messageId));if(!response.ok)continue;const evidence=inspectTerminalLogs(await response.json(),messageId);if(!evidence)continue;
    await mutateScheduler(l=>reconcileOperation(l,o.job,messageId,evidence.state,evidence.attempts));resolved++;
