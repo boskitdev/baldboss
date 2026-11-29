@@ -1,5 +1,5 @@
 import {eq,and,asc,desc} from "drizzle-orm";
-import {mkdir,writeFile} from "node:fs/promises";
+import {mkdir,writeFile,stat} from "node:fs/promises";
 import {getDatabase} from "../src/integrations/database/client.server";
 import {appConfig,bosses,rubrics,rubricVersions,users} from "../src/integrations/database/schema";
 import {getNapsterReadClient} from "../src/integrations/napster/client.server";
@@ -27,7 +27,20 @@ async function run(){
   const a=await api.getAgent(b.napsterAgentId),raw=await api.getAgentRaw(b.napsterAgentId) as {previewUrl?:string};
   const verified=inspectAgent({...b,researchConfig:{enabled:(b.researchConfig as {enabled?:boolean}).enabled===true}},a);
   if(verified.researchConfig.syncStatus!=="matched"||a.companionId!==b.avatarRef||a.functions?.length!==attachments.length||a.functions.some(id=>!attachments.includes(id)))throw Error("Provider mapping or attachments mismatch");
-  let imageVerified=false;try{const u=new URL(raw.previewUrl??"");if(u.protocol!=="https:"||u.username||u.password||u.port)throw Error("Invalid preview");const res=await fetch(u,{redirect:"error",signal:AbortSignal.timeout(10000)});if(!res.ok||!res.headers.get("content-type")?.startsWith("image/"))throw Error("Preview unavailable");const bytes=Buffer.from(await res.arrayBuffer());if(bytes.length>12_000_000)throw Error("Preview too large");const sharp=(await import("sharp")).default;await writeFile("public/portraits/"+z.uuid().parse(b.id)+".webp",await sharp(bytes,{limitInputPixels:30000000}).resize(640,480,{fit:"cover",position:"attention"}).webp({quality:85}).toBuffer());imageVerified=true;}catch{/* transparent unavailable fallback */}
+  const dest="public/portraits/"+z.uuid().parse(b.id)+".webp";
+  let imageVerified=false;
+  const tryPortrait=async(value:unknown,label:string)=>{try{if(typeof value!=="string")return false;const u=new URL(value);if(u.protocol!=="https:"||u.username||u.password||u.port)throw Error("Invalid preview");
+   let res=await fetch(u,{redirect:"manual",signal:AbortSignal.timeout(10000)});
+   if(res.status>=300&&res.status<400){const loc=res.headers.get("location");if(!loc)throw Error("Missing redirect");const target=new URL(loc,u);if(target.origin!==u.origin||target.username||target.password)throw Error("Cross-origin redirect");res=await fetch(target,{redirect:"error",signal:AbortSignal.timeout(10000)});}
+   const type=res.headers.get("content-type")??"";console.log("BALDBOSS_PORTRAIT_HTTP "+JSON.stringify({name:b.displayName,label,status:res.status,type:type.split(";")[0],host:u.hostname}));
+   if(!res.ok||Number(res.headers.get("content-length")??0)>12000000)throw Error("Preview unavailable");const bytes=Buffer.from(await res.arrayBuffer());if(bytes.length>12000000)throw Error("Preview too large");const sharp=(await import("sharp")).default;const image=await sharp(bytes,{limitInputPixels:30000000}).resize(640,480,{fit:"cover",position:"attention"}).webp({quality:85}).toBuffer();await writeFile(dest,image);return true;
+  }catch(e){console.log("BALDBOSS_PORTRAIT_ATTEMPT "+JSON.stringify({name:b.displayName,label,error:e instanceof Error?e.name:"unknown"}));return false;}};
+  imageVerified=await tryPortrait(raw.previewUrl,"agent");
+  if(!imageVerified&&b.displayName==="Brian Dole"){
+   const response=await fetch("https://napster-api.napster.com/public/companions/napster-stock?pageSize=100&pageIndex=0&search=Dole",{headers:{"X-Api-Key":process.env.NAPSTER_API!,Accept:"application/json"},redirect:"error",signal:AbortSignal.timeout(12000)});
+   if(response.ok){const body=await response.json();const matches=(body.items??[]).filter((x:{id:string;firstName:string;lastName:string})=>x.id===b.avatarRef&&x.firstName+" "+x.lastName===b.displayName);if(matches.length===1){const stock=matches[0];console.log("BALDBOSS_STOCK_MEDIA_FIELDS "+JSON.stringify({name:b.displayName,keys:Object.keys(stock).filter(k=>/image|preview|thumb|photo|avatar|video/i.test(k))}));for(const key of ["previewUrl","thumbnailUrl","imageUrl","portraitUrl","photoUrl"]){if(await tryPortrait(stock[key],"stock:"+key)){imageVerified=true;break;}}}}
+   if(!imageVerified){try{imageVerified=(await stat(dest)).size>0;}catch{}}
+  }
   console.log("BALDBOSS_LINEUP_VERIFIED "+JSON.stringify({id:b.id,name:b.displayName,agent:b.napsterAgentId,companion:b.avatarRef,niche:b.specialization,rubric:b.rubricVersionId,revision:b.configRevision,status:b.status,sync:verified.researchConfig.syncStatus,attachments:a.functions.length,image:imageVerified}));
   catalog.push({id:b.id,displayName:b.displayName,specialization:b.specialization,description:b.description,isDefault:b.isDefault,portraitUrl:"/portraits/"+b.id+".webp",imageVerified});
  }

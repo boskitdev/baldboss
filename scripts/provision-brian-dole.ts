@@ -75,7 +75,7 @@ async function run(){
    b=await saveBoss(actor.id,{slug:spec.slug,displayName:spec.name,description:spec.description,specialization:spec.niche,napsterAgentId:agent.id,avatarRef:avatar.id,personaInstructions:persona,rubricVersionId:rv,researchConfig:{enabled:true},meetingPolicyOverride:{pitchSeconds:45,improvementSeconds:60,verdictSeconds:15,assessmentTargetSeconds:15,assessmentHardTimeoutSeconds:30,pitchExtensionSeconds:60,pitchMaxExtensions:3,pitchWarningSeconds:10,allowVoiceDraftChanges:true,stagePlan,endingPolicy:{...defaultEndingPolicy,protectOneChallenge:true}}});
   }
   if(b.status==="draft")await changeBossStatus(actor.id,b.id,"publish");
-  const [after]=await db.select().from(bosses).where(eq(bosses.id,b.id));const image=await portrait(after.id,after.displayName,avatar.previewUrl??(await api.getAgentRaw(agent.id) as {previewUrl?:string}).previewUrl);
+  const [after]=await db.select().from(bosses).where(eq(bosses.id,b.id));const image=await portrait(after.id,after.displayName,avatar.previewUrl)||await portrait(after.id,after.displayName,(await api.getAgentRaw(agent.id) as {previewUrl?:string}).previewUrl);
   console.log("BALDBOSS_LINEUP_VERIFIED "+JSON.stringify({id:after.id,name:after.displayName,agent:agent.id,companion:avatar.id,niche:after.specialization,rubric:after.rubricVersionId,revision:after.configRevision,status:after.status,sync:(after.researchConfig as {syncStatus?:string}).syncStatus,attachments:attachments.length,image}));
   catalog.push({id:after.id,displayName:after.displayName,specialization:after.specialization,description:after.description,isDefault:after.isDefault,portraitUrl:"/portraits/"+after.id+".webp",imageVerified:image});
  }
