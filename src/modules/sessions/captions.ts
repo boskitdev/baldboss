@@ -1,5 +1,5 @@
 import type {VoiceEvent} from "@/integrations/napster/events";
-export type Caption={key:string;speaker:"user"|"boss";text:string;state:"partial"|"observed_end"|"completed";providerItemId?:string;providerTalkId?:string;interrupted?:boolean;sequence?:number;generation?:string;observedAt?:number;speechStarted?:boolean;speechEnded?:boolean;speechEndTalkId?:string;speechEndedAt?:number;contentIndex?:number;getterObserved?:boolean;prepared?:boolean};
+export type Caption={key:string;speaker:"user"|"boss";text:string;state:"partial"|"observed_end"|"completed";providerItemId?:string;providerTalkId?:string;interrupted?:boolean;sequence?:number;generation?:string;observedAt?:number;speechStarted?:boolean;speechEnded?:boolean;speechEndTalkId?:string;speechEndedAt?:number;contentIndex?:number;getterObserved?:boolean;prepared?:boolean;interruptionReason?:string};
 export const TURN_MATCH_MS=8000,REORDER_MS=1800;
 // Keep identity separate from arrival order. A speech placeholder may acquire a different item ID.
 export function accumulateCaption(rows:Caption[],event:VoiceEvent,generation="current",now=Date.now()):Caption[]{
@@ -16,21 +16,22 @@ export function accumulateCaption(rows:Caption[],event:VoiceEvent,generation="cu
   if(event.state==="started"||event.state==="preparing"){
    const start=event.state==="started",v:Partial<Caption>={...(start?{speechStarted:true}:{prepared:true}),...(event.observation==="getter"?{getterObserved:true}:{}),...(talk?{providerTalkId:talk}:id?{providerItemId:id}:{})};
    if(exact>=0)return patch(exact,v);
-   const open=unique(c=>!c.speechEnded&&(!c.speechStarted||c.getterObserved===true)&&(!talk||!c.providerTalkId)&&(!id||speaker==="boss"||!c.providerItemId));
+   if(speaker==="user"&&!id&&adjacent>=0&&rows[adjacent].state==="partial"&&event.observation!=="getter")return rows;
+   const open=unique(c=>!rows.slice(rows.indexOf(c)+1).some(x=>x.speaker==="user"&&(x.text||x.speechStarted))&&!c.speechEnded&&(!c.speechStarted||c.getterObserved===true)&&(!talk||!c.providerTalkId)&&(!id||speaker==="boss"||!c.providerItemId));
    if(open>=0)return patch(open,v);
    // Duplicate no-ID speech notifications from SDK and getter must not create two turns.
    if(!id&&adjacent>=0&&!rows[adjacent].speechEnded&&rows[adjacent].speechStarted)return rows;
    return append(v);
   }
-  const i=exact>=0?exact:unique(c=>!c.speechEnded&&(c.speechStarted===true||c.prepared===true)&&(!talk||!c.providerTalkId));
+  const i=exact>=0?exact:!id&&!talk&&adjacent>=0&&!rows[adjacent].speechEnded&&(rows[adjacent].speechStarted||rows[adjacent].state==="partial")?adjacent:unique(c=>!c.speechEnded&&(c.speechStarted===true||c.prepared===true)&&(!talk||!c.providerTalkId)&&(!id||speaker==="boss"||!c.providerItemId));
   if(i<0)return rows;
   if(rows[i].speechEnded&&event.observation==="getter")return rows;
-  return patch(i,{speechEnded:true,speechEndedAt:now,...(talk?{providerTalkId:talk,speechEndTalkId:talk}:{}),state:rows[i].state==="completed"?"completed":"observed_end",...(event.state==="canceled"?{interrupted:true}:{})});
+  return patch(i,{speechEnded:true,speechEndedAt:now,...(talk?{providerTalkId:talk,speechEndTalkId:talk}:{}),state:rows[i].state==="completed"?"completed":"observed_end",...(event.state==="canceled"?{interrupted:true,...(event.reason?{interruptionReason:event.reason}:{})}:{})});
  }
  let i=exact;
  // A single recent unresolved speech placeholder is safe to associate even when
  // assistant text arrived in between. Never attach to a completed or ambiguous turn.
- if(i<0)i=unique(c=>c.speechStarted===true&&!c.providerItemId&&!c.interrupted&&c.state!=="completed"&&(!talk||!c.providerTalkId||c.providerTalkId===talk));
+ if(i<0)i=unique(c=>c.speechStarted===true&&!c.providerItemId&&!c.interrupted&&c.state!=="completed"&&(!talk||!c.providerTalkId||c.providerTalkId===talk)&&!rows.slice(rows.indexOf(c)+1).some(x=>x.speaker==="user"&&(x.text||x.speechStarted)));
  if(i<0&&adjacent>=0){const c=rows[adjacent];if(c.state!=="completed"&&(!id||!c.providerItemId)&&!c.interrupted&&(!c.speechEnded||event.state==="completed"&&!!c.text&&event.text.startsWith(c.text)))i=adjacent;}
  if(i>=0){const c=rows[i];if(c.state==="completed")return rows;const value=event.state==="completed"?event.text||c.text:event.text.startsWith(c.text)?event.text:c.text+event.text;return patch(i,{...(id?{providerItemId:id}:{}),...(talk?{providerTalkId:talk}:{}),...(event.contentIndex!==undefined?{contentIndex:event.contentIndex}:{}),text:value.slice(0,16000),state:event.state==="completed"?"completed":c.state});}
  if(!event.text.trim())return rows;

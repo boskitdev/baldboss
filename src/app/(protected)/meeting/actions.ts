@@ -49,3 +49,7 @@ export async function challengeVerdict(id:string,endingId:string,key:string){
  const u=await requireUser();await assertStagingRequest();const s=await requireSessionOwner(z.uuid().parse(id));
  await acceptVerdictChallenge(u.id,s.id,s.rowVersion,key,endingId,{source:"owner",reason:"The owner chose to challenge the verdict. Ask which criterion or assumption they disagree with and why.",rubricItemIds:runtimeRubricSchema.parse((s.configSnapshot as {rubric:unknown}).rubric).items.map(i=>i.id)});
 }
+
+ // The browser may request earlier completion only within the already reserved
+ // grace window. The server independently checks stage, target and row version.
+ export async function completeConversationalTarget(id:string,version:number,key:string,target:string){const u=await requireUser();await assertStagingRequest();const s=await requireSessionOwner(z.uuid().parse(id));const ctx=s.contextState as {stageTargetAt?:string;extensionDecision?:unknown};if(s.status!=="active"||s.rowVersion!==version||s.processingState!=="idle"||ctx.extensionDecision||ctx.stageTargetAt!==target||Date.parse(target)>Date.now()||!s.stageDeadlineAt||s.stageDeadlineAt<=new Date())throw Error("Conversational target not ready");if(s.currentStage==="pitch")await beginPitchCapture(u.id,s.id,version,key);else if(s.currentStage==="improvement")await freezeRevision(u.id,s.id,version,key);else throw Error("Conversational target unavailable");}

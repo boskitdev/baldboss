@@ -1,15 +1,15 @@
 import { z } from "zod";
-const eventSchema=z.object({event:z.string().max(120),data:z.object({state:z.string().optional(),item_id:z.string().max(200).optional(),talk_id:z.string().max(200).optional(),content_index:z.number().int().nonnegative().optional(),sentence_index:z.number().int().nonnegative().nullable().optional(),message:z.object({action:z.string().optional(),role:z.string().optional(),content:z.string().max(16000).optional()}).optional()}).optional()});
+const eventSchema=z.object({event:z.string().max(120),data:z.object({state:z.string().optional(),item_id:z.string().max(200).optional(),talk_id:z.string().max(200).optional(),content_index:z.number().int().nonnegative().optional(),sentence_index:z.number().int().nonnegative().nullable().optional(),reason:z.string().max(120).optional(),message:z.object({action:z.string().optional(),role:z.string().optional(),content:z.string().max(16000).optional()}).optional()}).optional()});
 export type VoiceEvent =
  | {type:"connection";state:"ready"|"failed"}
- | {type:"speech";speaker:"user"|"boss";state:"started"|"ended"|"canceled"|"preparing";providerItemId?:string;providerTalkId?:string;sentenceIndex?:number;observation?:"getter"}
+ | {type:"speech";speaker:"user"|"boss";state:"started"|"ended"|"canceled"|"preparing";providerItemId?:string;providerTalkId?:string;sentenceIndex?:number;reason?:string;observation?:"getter"}
  | {type:"transcript";speaker:"user"|"boss";state:"partial"|"completed";text:string;providerItemId?:string;providerTalkId?:string;contentIndex?:number};
 export function normalizeVoiceEvent(raw:unknown):VoiceEvent|null{
  const p=eventSchema.safeParse(raw);if(!p.success)return null;
  const {event,data}=p.data;
  if(event==="avatar_state_changed"&&(data?.state==="ready"||data?.state==="failed"))return {type:"connection",state:data.state};
  if(event==="speech_started"||event==="speech_ended"||event==="speech_stopped")return {type:"speech",speaker:"user",state:event==="speech_started"?"started":"ended",providerItemId:data?.item_id};
- if(event==="talk_state_changed"&&(data?.state==="started"||data?.state==="ended"||data?.state==="canceled"||data?.state==="preparing"))return {type:"speech",speaker:"boss",state:data.state,providerItemId:data.talk_id,...(data.talk_id?{providerTalkId:data.talk_id}:{}),...(typeof data.sentence_index==="number"?{sentenceIndex:data.sentence_index}:{})};
+ if(event==="talk_state_changed"&&(data?.state==="started"||data?.state==="ended"||data?.state==="canceled"||data?.state==="preparing"||data?.state==="in_progress"))return {type:"speech",speaker:"boss",state:data.state==="in_progress"?"started":data.state,providerItemId:data.talk_id,...(data.talk_id?{providerTalkId:data.talk_id}:{}),...(typeof data.sentence_index==="number"?{sentenceIndex:data.sentence_index}:{}),...(data.reason?{reason:data.reason}:{})};
  const m=data?.message;
  // Both SDK MessageAction values are browser observations. Neither is authoritative REST history.
  if(event==="message_received"&&(m?.action==="delta"||m?.action==="completed")&&(m.role==="assistant"||m.role==="user")&&typeof m.content==="string")return {type:"transcript",speaker:m.role==="assistant"?"boss":"user",state:m.action==="completed"?"completed":"partial",text:m.content,providerItemId:data?.item_id,...(data?.talk_id?{providerTalkId:data.talk_id}:{}),...(data?.content_index!==undefined?{contentIndex:data.content_index}:{})};
