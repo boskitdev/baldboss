@@ -1,3 +1,4 @@
+import {isLiveNapster} from "@/modules/sessions/public-execution";
 import {createHash,createHmac,timingSafeEqual} from "node:crypto";
 import {z} from "zod";
 import {clockPolicy,meetingTiming,activeLimit,activateClock} from "@/modules/sessions/meeting-clock";
@@ -33,7 +34,7 @@ export function nextTick(job:DeadlineJob,now:number):DeadlineJob|null{const star
 
 // Calculate a single actual stage boundary; the separately published absolute job is never replaced.
 export function stageBoundaryJob(s:{id:string;contextState:unknown;configSnapshot:unknown;budgetPool:string;status:string;currentStage:string;processingState:string;stageDeadlineAt:Date|null;processingDeadlineAt:Date|null;expiresAt:Date}):DeadlineJob|null{
- if(s.budgetPool!=="reserve"||(s.configSnapshot as {providerMode?:string}).providerMode!=="napster")return null;
+ if(!isLiveNapster(s))return null;
  const smoke=(s.configSnapshot as {supervisedMode?:string}).supervisedMode==="smoke";
  if(s.status!=="active"&&!(smoke&&s.status==="pending"))return null;
  const live=z.object({generation:z.uuid(),deadline:z.number().int().positive()}).parse((s.contextState as {live?:unknown}).live);
@@ -63,7 +64,7 @@ export function schedulerAllowance(raw:string|undefined,admitted:number,extensio
 // Pending readiness publishes its own active stop before activation. It is not a stage tick.
 // Reuse the same predicate for publish and cancellation so active protection survives stage changes.
 export function currentSchedulerTick(s:Parameters<typeof stageBoundaryJob>[0],job:DeadlineJob):boolean{
- if(job.tickAt===undefined||job.sessionId!==s.id||s.budgetPool!=="reserve"||(s.configSnapshot as {providerMode?:string}).providerMode!=="napster")return false;
+ if(job.tickAt===undefined||job.sessionId!==s.id||!isLiveNapster(s))return false;
  const ctx=s.contextState as {live?:{generation:string;deadline:number;phase?:string;scheduleId?:string};readyClaim?:string;readyStageDeadlineAt?:string};
  if(!ctx.live||ctx.live.generation!==job.generation||ctx.live.deadline!==job.deadline)return false;
  const clock=clockPolicy(s.configSnapshot),timing=meetingTiming(s.contextState);

@@ -1,3 +1,4 @@
+import {publicOrigin,publicReleaseReady,isLiveNapster} from "@/modules/sessions/public-execution";
 import "server-only";
 import {stagingDeployment,stagingActivated} from "@/modules/sessions/execution-policy";
 import {eq} from "drizzle-orm";
@@ -12,18 +13,18 @@ function isolatedFixture(){return process.env.VERCEL_ENV==="preview"&&process.en
 export async function publishAccounted(job:DeadlineJob){
  // Existing integration fixtures mock scheduleDeadline and never create paid connections.
  if(isolatedFixture())return scheduleDeadline(job,schedulerConfig());
- if(!stagingDeployment())throw Error("Shared scheduler staging-only");
- const claim=await mutateScheduler(async(l,tx)=>{const [g]=await tx.select().from(appConfig).where(eq(appConfig.id,"global"));if(!stagingActivated(g?.usagePolicy))throw Error("Live execution not activated");const [s]=await tx.select().from(sessions).where(eq(sessions.id,job.sessionId));if(!s||s.reconciledAt)throw Error("Session unavailable");const live=(s.contextState as {live?:{generation:string;deadline:number}}).live;if(!live||live.generation!==job.generation||live.deadline!==job.deadline)throw Error("Scheduler generation mismatch");if(job.tickAt!==undefined&&!currentSchedulerTick(s,job))throw Error("Stale stage boundary");return claimOperation(l,job);});
+ if(!stagingDeployment()&&!publicOrigin())throw Error("Scheduler execution environment unavailable");
+ const claim=await mutateScheduler(async(l,tx)=>{const [g]=await tx.select().from(appConfig).where(eq(appConfig.id,"global"));const [s]=await tx.select().from(sessions).where(eq(sessions.id,job.sessionId));if(!s||s.reconciledAt||!isLiveNapster(s))throw Error("Session unavailable");if(s.budgetPool==="reserve"?!stagingActivated(g?.usagePolicy):!publicReleaseReady(g))throw Error("Live execution not activated");const live=(s.contextState as {live?:{generation:string;deadline:number}}).live;if(!live||live.generation!==job.generation||live.deadline!==job.deadline)throw Error("Scheduler generation mismatch");if(job.tickAt!==undefined&&!currentSchedulerTick(s,job))throw Error("Stale stage boundary");return claimOperation(l,job);});
  if(!claim.created){if(claim.operation.messageId&&!terminal(claim.operation.state))return claim.operation.messageId;throw Error("Previous scheduler publish unresolved or terminal");}
  let id:string;
  try{id=await scheduleDeadline(job,schedulerConfig());}catch(e){console.warn("BALDBOSS_SCHEDULER_PUBLISH_FAILED",JSON.stringify({sessionId:job.sessionId,kind:job.tickAt===undefined?"absolute":"stage",...schedulerPublishDiagnostic(e)}));await mutateScheduler(l=>acknowledge(l,job,null));throw e;}
  await mutateScheduler(l=>acknowledge(l,job,id));return id;
 }
-export async function recordSchedulerCallback(job:DeadlineJob,messageId:string|null,retried:string|null,success=false){if(!stagingDeployment()||!messageId)return;const n=Number(retried??"0");if(!Number.isInteger(n)||n<0||n>3)return;await mutateScheduler(l=>observeAttempt(l,job,messageId,n+1,Date.now(),success));}
+export async function recordSchedulerCallback(job:DeadlineJob,messageId:string|null,retried:string|null,success=false){if(!stagingDeployment()&&!publicOrigin()||!messageId)return;const n=Number(retried??"0");if(!Number.isInteger(n)||n<0||n>3)return;await mutateScheduler(l=>observeAttempt(l,job,messageId,n+1,Date.now(),success));}
 function origin(){const u=new URL(process.env.QSTASH_URL??"https://qstash.upstash.io");if(u.protocol!=="https:"||!/^qstash(?:-[a-z0-9-]+)?\.upstash\.io$/.test(u.hostname)||u.username||u.password||u.port||u.search||u.hash||u.pathname!=="/")throw Error("Invalid QStash origin");return u.origin;}
 async function request(path:string,method="GET",timeoutMs=10000){const token=process.env.QSTASH_TOKEN;if(!token)throw Error("Scheduler unavailable");return fetch(origin()+path,{method,headers:{Authorization:"Bearer "+token},redirect:"error",cache:"no-store",signal:AbortSignal.timeout(timeoutMs)});}
 export async function reconcileSchedulerOperations(){
- if(!stagingDeployment())throw Error("Staging scheduler only");
+ if(!stagingDeployment()&&!publicOrigin())throw Error("Scheduler environment unavailable");
  const snapshot=await withDatabase(async db=>{const [g]=await db.select().from(appConfig).where(eq(appConfig.id,"global"));return schedulerLedger(g?.usagePolicy);});
  const pending=Object.values(snapshot.allocations).flatMap(a=>Object.values(a.operations)).filter(o=>!terminal(o.state)).sort((a,b)=>(a.checkedAt??0)-(b.checkedAt??0)).slice(0,3);
  let resolved=0;
@@ -42,7 +43,7 @@ export async function reconcileSchedulerOperations(){
 
 // A lost acknowledgement may still have created a job. Inspect its exact dedup label, bound to the current generation; never free uncertain attempts.
 export async function recoverStagePublication(job:DeadlineJob){
- if(!stagingDeployment()||job.tickAt===undefined||job.tickAt*1000<=Date.now()+1000)return false;
+ if(!stagingDeployment()&&!publicOrigin()||job.tickAt===undefined||job.tickAt*1000<=Date.now()+1000)return false;
  for(let i=0;i<2;i++){
   const left=job.tickAt*1000-Date.now()-1000;if(left<=0)return false;const result=await request("/v2/logs?label="+encodeURIComponent(schedulerLabel(job)),"GET",Math.min(1500,left));
   if(result.ok){const id=recoverPublishedId(await result.json());if(id){

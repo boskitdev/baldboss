@@ -1,3 +1,4 @@
+import {isLiveNapster} from "./public-execution";
 import "server-only";
 import {eq,and,desc} from "drizzle-orm";
 import {getDatabase} from "@/integrations/database/client.server";
@@ -18,7 +19,7 @@ export async function runStageWatchdog(job:DeadlineJob){
  if(!job.tickAt||Date.now()<job.tickAt*1000)throw Error("Stage tick not due");
  const db=getDatabase(),[s]=await db.select().from(sessions).where(eq(sessions.id,job.sessionId));
  const live=(s?.contextState as {live?:{generation:string;deadline:number}}|undefined)?.live;
- if(!s||!live||live.generation!==job.generation||live.deadline!==job.deadline||s.budgetPool!=="reserve"||(s.configSnapshot as {providerMode?:string}).providerMode!=="napster"||s.reconciledAt)return;
+ if(!s||!live||live.generation!==job.generation||live.deadline!==job.deadline||!isLiveNapster(s)||s.reconciledAt)return;
  if(Date.now()>=job.deadline*1000){await endControlledSession(s.id,"absolute_deadline",undefined,{sessionId:job.sessionId,generation:job.generation,deadline:job.deadline});return;}
  if(s.status==="ending"||s.status==="disconnected"){await endControlledSession(s.id,"watchdog_reconcile");return;}
  const clock=clockPolicy(s.configSnapshot),timing=meetingTiming(s.contextState);
@@ -56,7 +57,7 @@ export async function runStageWatchdog(job:DeadlineJob){
    const context=s.contextState as {pitchCandidate?:unknown;extensionDecision?:unknown};
    // Never copy private transcript turns into a shareable proposal/report. Use a structured candidate captured before the boundary, or the user brief.
    const proposal=proposalSchema.safeParse(context.pitchCandidate??{summary:s.initialBrief??"",fields:{}});
-   if(needsPitchCapture(proposal.success,!!context.extensionDecision,(s.configSnapshot as {supervisedMode?:unknown}).supervisedMode==="evaluation")){await beginPitchCapture(s.userId,s.id,s.rowVersion,key);console.info("BALDBOSS_PITCH_CAPTURE_STARTED",JSON.stringify({sessionId:s.id}));return;}
+   if(needsPitchCapture(proposal.success,!!context.extensionDecision,s.budgetPool==="public"||(s.configSnapshot as {supervisedMode?:unknown}).supervisedMode==="evaluation")){await beginPitchCapture(s.userId,s.id,s.rowVersion,key);console.info("BALDBOSS_PITCH_CAPTURE_STARTED",JSON.stringify({sessionId:s.id}));return;}
    const observed=await getNapsterReadClient().getSession(s.providerConnectionId);
    if(observed.status!=="started"||observed.tags?.baldbossSession!==s.id||!observed.startedAt)throw Error("Pitch history binding unresolved");
    if(!proposal.success)throw Error("Proposal unavailable");await freezePitch(s.userId,s.id,s.rowVersion,key,proposal.data);
