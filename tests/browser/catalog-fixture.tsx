@@ -1,0 +1,2 @@
+import {createRoot} from "react-dom/client";import {HomeHero,type CatalogBoss} from "../../src/modules/bosses/components/home-hero";
+const data=(window as unknown as {catalog:CatalogBoss[]}).catalog;createRoot(document.getElementById("root")!).render(<HomeHero bosses={data}/>);
