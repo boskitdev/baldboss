@@ -103,7 +103,7 @@ export async function issueControlledConnection(owner:string,id:string){
  let grant;
  try{const createStart=Date.now();
  // The provider receives only meeting context, never private account identifiers. Memory key intentionally omitted.
- grant=await api.createConnection(agent.id,id,composeMeetingProfile(snapshot.rubric,snapshot.meetingPolicy,prepared.s.initialBrief??"",{integration:isSmoke(prepared.s.configSnapshot),research:snapshot.boss.research.enabled,language:snapshot.boss.research.providerLanguage,persona:snapshot.boss.persona,stagePlan:pinnedStagePlan(prepared.s.configSnapshot)}),snapshot.boss.research.enabled);
+ grant=await api.createConnection(agent.id,id,composeMeetingProfile(snapshot.rubric,snapshot.meetingPolicy,prepared.s.initialBrief??"",{integration:isSmoke(prepared.s.configSnapshot),research:snapshot.boss.research.enabled,language:snapshot.boss.research.providerLanguage,persona:snapshot.boss.persona,stagePlan:pinnedStagePlan(prepared.s.configSnapshot)}));
  console.info("BALDBOSS_STARTUP_TIMING",JSON.stringify({sessionId:id,step:"provider_create",ms:Date.now()-createStart}));
  }catch{await withDatabase(db=>db.transaction(async tx=>{const {s}=await locked(tx,id,owner),p=state(s);if(p.success&&p.data.generation===prepared.job.generation&&!s.reconciledAt)await tx.update(sessions).set({...livePatch(s,{...p.data,phase:"unknown"}),status:"ending",terminationReason:"provider_creation_unresolved"}).where(eq(sessions.id,id));}));throw Error("Provider connection unresolved; no retry permitted");}
  const deliver=await withDatabase(db=>db.transaction(async tx=>{const {g,s,u}=await locked(tx,id,owner),p=state(s);if(!p.success||p.data.generation!==prepared.job.generation||s.reconciledAt||s.providerConnectionId&&s.providerConnectionId!==grant.connection.id)throw Error("Provider binding conflict");
@@ -209,7 +209,7 @@ export async function recoverClosedHistory(owner:string,id:string,verifiedDetail
  let history;
  try{history=await api.getSessionHistory(connection);}catch{
   if(!observed.conversation)throw Error("Provider history unavailable");
-  history={items:observed.conversation.items,unsupported:0,invalidMessages:0,toolEvents:0};
+  history={items:observed.conversation.items,unsupported:observed.conversation.partial?.unsupported??0,invalidMessages:observed.conversation.partial?.invalidMessages??0,toolEvents:0};
  }
  if(history.invalidMessages&&!history.items.length)throw Error("No valid provider dialogue");
  return withDatabase(db=>db.transaction(async tx=>{

@@ -230,7 +230,7 @@ export async function startChallengeReassessment(owner:string,id:string,version:
  const result=await withDatabase(db=>db.transaction(async tx=>{const s=await locked(tx,owner,id,version,key);idle(s,"verdict");withinStage(s);const {p,e}=endingContext(s);if(e.phase!=="challenge"||!e.challenge)throw Error("No accepted challenge");
  const affectedIds=affected===undefined?e.challenge.rubricItemIds:z.array(z.uuid()).min(1).max(100).parse(affected);if(new Set(affectedIds).size!==affectedIds.length||affectedIds.some(i=>!e.challenge!.rubricItemIds.includes(i))||affected===undefined&&e.challenge.rubricItemIds.length>1)throw Error("Specify the affected criteria for reassessment");
  const now=Date.now(),until=Math.min(now+snapshot(s).meetingPolicy.assessmentHardTimeoutSeconds*1000,Date.parse(e.challenge.startedAt)+p.maxAdditionalSeconds*1000-e.usedMs,endingCap(s)-(p.decisionSeconds+snapshot(s).meetingPolicy.verdictSeconds)*1000);
- if(until-now<5000)throw Error("Insufficient protected reassessment time");
+ if(until-now<snapshot(s).meetingPolicy.assessmentHardTimeoutSeconds*1000)throw Error("Insufficient protected reassessment time");
  const evidence=await tx.select({id:researchFindings.id}).from(researchFindings).where(eq(researchFindings.sessionId,id));
  const next:EndingState={...e,phase:"reassessment",deadline:new Date(until).toISOString(),challenge:{...e.challenge,rubricItemIds:affectedIds}};
  return event(tx,s,key,"challenge_reassessment_started",{processingState:"final_assessment",processingDeadlineAt:new Date(until),contextState:{...s.contextState as object,ending:next,assessmentEvidenceIds:evidence.map(f=>f.id),challengeReassessmentReason:why}},{challengeId:e.challenge.id});

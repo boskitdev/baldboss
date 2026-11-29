@@ -28,11 +28,12 @@ export function createNapsterReadClient(key:string,transport:typeof fetch=fetch)
   getAgent:async(id:string)=>{const expected=providerId.parse(id);const a=parse(agentDetailSchema,await request("/public/agents/"+encodeURIComponent(expected)));if(a.id!==expected)throw new NapsterError("invalid_response");return a;},
   getSession,
   getSessionRaw:async(id:string)=>request("/public/sessions/"+encodeURIComponent(providerId.parse(id))),
+  getAgentRaw:async(id:string)=>request("/public/agents/"+encodeURIComponent(providerId.parse(id))),
   getAgentChannel:async(id:string)=>request("/public/agents/"+encodeURIComponent(providerId.parse(id))+"/channels/webrtc"),
   getSessionItems,
   getSessionHistory:async(id:string,maxMs=240000)=>normalizeHistoryItems(await getSessionItems(id,maxMs)),
   // No automatic retry of non-idempotent creation.
-  createConnection:async(agentId:string,sessionId:string,profile:Record<string,unknown>,useWebSearch=false)=>parse(connectionSchema,await request("/public/agents/"+encodeURIComponent(providerId.parse(agentId))+"/connections","POST",{channelType:"webrtc",modality:"video",tags:{baldbossSession:z.uuid().parse(sessionId)},externalClientProfile:profile,useWebSearch})),
+  createConnection:async(agentId:string,sessionId:string,profile:Record<string,unknown>)=>parse(connectionSchema,await request("/public/agents/"+encodeURIComponent(providerId.parse(agentId))+"/connections","POST",{channelType:"webrtc",modality:"video",tags:{baldbossSession:z.uuid().parse(sessionId)},externalClientProfile:profile})),
   getFunction:async(id:string)=>parse(z.object({id:providerId,data:z.object({name:z.string(),description:z.string(),parameters:z.unknown()}).passthrough(),flow:z.enum(["implicit","explicit"]),prompt:z.string().nullable().optional(),url:z.string().nullable().optional(),headers:z.record(z.string(),z.string()).nullable().optional(),receiveMessages:z.boolean().optional()}).passthrough(),await request("/public/functions/"+encodeURIComponent(providerId.parse(id)))),
   putFunction:async(id:string,input:unknown)=>request("/public/functions/"+encodeURIComponent(providerId.parse(id)),"PUT",input),
   listSessions:async(pageIndex=0)=>parse(z.object({items:z.array(sessionSchema),totalCount:z.number().int().nonnegative().optional()}),await request("/public/sessions?pageSize=100&pageIndex="+z.number().int().min(0).max(100).parse(pageIndex))),
