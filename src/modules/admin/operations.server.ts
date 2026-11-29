@@ -56,7 +56,7 @@ export async function enableControlledAdmission(actor:string,input:unknown){
  if(g.liveEnabled||!stagingHandoffVerified(g.usagePolicy)||g.reserveBudgetMicrousd>30000000n||g.reserveReservedMicrousd!==0n)throw new ActivationError("HANDOFF_OR_BUDGET");
  const [unresolved]=await tx.select({id:sessions.id}).from(sessions).where(and(eq(sessions.budgetPool,"reserve"),sql`${sessions.reconciledAt} IS NULL`)).limit(1);if(unresolved)throw new ActivationError("PREVIOUS_SESSION_UNRESOLVED");
  const [b]=await tx.select().from(bosses).where(eq(bosses.id,value.bossId));if(!b||!approvedRegistryMapping(b.id,b.napsterAgentId)||!["draft","published"].includes(b.status)||!b.rubricVersionId||(b.researchConfig as {syncStatus?:string}).syncStatus!=="matched")throw new ActivationError("BOSS_MAPPING");
- const ledger=schedulerLedger(g.usagePolicy);if(!schedulerActivationAvailable(ledger,500,Math.floor(Date.now()/1000),value.mode==="evaluation"?84:52))throw new ActivationError("SCHEDULER_CAPACITY");
+ const ledger=schedulerLedger(g.usagePolicy);if(!schedulerActivationAvailable(ledger,500,Math.floor(Date.now()/1000),value.mode==="evaluation"?88:56))throw new ActivationError("SCHEDULER_CAPACITY");
  let smokeAccepted=false;
  if(value.mode==="evaluation"&&!value.authorizeFullEvaluation){
   const previous=readSupervised(g.usagePolicy);if(!value.acceptSmoke||previous?.clerkId!==value.clerkId||previous?.bossId!==value.bossId)throw new ActivationError("SMOKE_ACCEPTANCE_REQUIRED");

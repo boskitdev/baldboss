@@ -66,7 +66,7 @@ export async function prepareControlledConnection(owner:string,id:string){
  if(clock&&pending&&!meetingTiming(s.contextState)){
   if(!existing.success||existing.data.phase!=="waiting"||!existing.data.scheduleId)throw Error("Pending admission not protected");
   const setup=beginTechnicalSetup(s.contextState,clock,now),job={sessionId:id,generation:randomUUID(),deadline:Math.floor(setup.expiresAt.getTime()/1000)};
-  const next={...s,expiresAt:setup.expiresAt,contextState:{...s.contextState as object,meetingTiming:setup.timing}};
+  const next={...s,expiresAt:setup.expiresAt,contextState:{...s.contextState as object,meetingTiming:setup.timing,pendingGuard:{generation:existing.data.generation,deadline:existing.data.deadline}}};
   await tx.update(sessions).set({...livePatch(next,{generation:job.generation,deadline:job.deadline,phase:"scheduling"}),expiresAt:setup.expiresAt}).where(eq(sessions.id,id));
   return {s:next,job};
  }
@@ -91,13 +91,17 @@ export async function issueControlledConnection(owner:string,id:string){
  const inventoryStart=Date.now();
  try{await assertProviderInventoryClear();}catch{throw Error("Provider inventory unresolved; protected setup will close");}
  console.info("BALDBOSS_STARTUP_TIMING",JSON.stringify({sessionId:id,step:"provider_inventory",ms:Date.now()-inventoryStart}));
+ const snapshot=z.object({boss:z.object({persona:z.string(),avatarRef:z.string().nullable(),voiceId:z.string().nullable(),research:z.object({enabled:z.boolean(),providerLanguage:z.string().optional(),providerTurnDetection:z.unknown().optional(),providerNoiseReduction:z.unknown().optional()})}),rubric:runtimeRubricSchema,meetingPolicy:meetingPolicySchema}).parse(prepared.s.configSnapshot);
+ let agent:Awaited<ReturnType<ReturnType<typeof getNapsterReadClient>["getAgent"]>>;
+ const api=getNapsterReadClient();
+ try{const verifyStart=Date.now();agent=await api.getAgent(getPinnedAgentId(prepared.s.configSnapshot));if(agent.providerSettings?.instructions!==snapshot.boss.persona||agent.companionId!==snapshot.boss.avatarRef||agent.voiceId!==snapshot.boss.voiceId||agent.useWebSearch!==snapshot.boss.research.enabled||agent.disableIdleTimeout!==false||agent.mode!=="conversation"||snapshot.boss.research.providerLanguage&&agent.language!==snapshot.boss.research.providerLanguage||snapshot.boss.research.providerTurnDetection&&!sameSettings(agent.providerSettings?.turnDetection,snapshot.boss.research.providerTurnDetection)||snapshot.boss.research.providerNoiseReduction&&!sameSettings(agent.providerSettings?.noiseReduction,snapshot.boss.research.providerNoiseReduction))throw Error("Provider drift");
+ console.info("BALDBOSS_STARTUP_TIMING",JSON.stringify({sessionId:id,step:"provider_config_readback",ms:Date.now()-verifyStart}));
+ }catch{throw Error("Provider preflight failed; protected setup will close");}
  const proceed=await withDatabase(db=>db.transaction(async tx=>{const {g,s,u}=await locked(tx,id,owner),p=state(s);if((g.usagePolicy as {controlledTestEnabled?:boolean}).controlledTestEnabled!==true||!p.success||p.data.generation!==prepared.job.generation||p.data.phase!=="scheduling"||s.status!=="pending"||u.status!=="active"||!controlledReady(g.usagePolicy,u.clerkUserId,s.bossId)||!supervisedSnapshotAllowed(s.configSnapshot,g.usagePolicy,u.clerkUserId,s.bossId,process.env.BALDBOSS_TEST_CLERK_IDS)||setupLimit(s).getTime()-Date.now()<(clockPolicy(s.configSnapshot)?10000:isSmoke(s.configSnapshot)?25000:15000))return false;
  await tx.update(sessions).set(livePatch(s,{...p.data,phase:"creating",scheduleId})).where(eq(sessions.id,id));return true;}));
  if(!proceed)throw Error("Connection already attempted or unavailable");
- const snapshot=z.object({boss:z.object({persona:z.string(),avatarRef:z.string().nullable(),voiceId:z.string().nullable(),research:z.object({enabled:z.boolean(),providerLanguage:z.string().optional(),providerTurnDetection:z.unknown().optional(),providerNoiseReduction:z.unknown().optional()})}),rubric:runtimeRubricSchema,meetingPolicy:meetingPolicySchema}).parse(prepared.s.configSnapshot);
  let grant;
- try{const api=getNapsterReadClient();const verifyStart=Date.now();const agent=await api.getAgent(getPinnedAgentId(prepared.s.configSnapshot));if(agent.providerSettings?.instructions!==snapshot.boss.persona||agent.companionId!==snapshot.boss.avatarRef||agent.voiceId!==snapshot.boss.voiceId||agent.useWebSearch!==snapshot.boss.research.enabled||agent.disableIdleTimeout!==false||agent.mode!=="conversation"||snapshot.boss.research.providerLanguage&&agent.language!==snapshot.boss.research.providerLanguage||snapshot.boss.research.providerTurnDetection&&!sameSettings(agent.providerSettings?.turnDetection,snapshot.boss.research.providerTurnDetection)||snapshot.boss.research.providerNoiseReduction&&!sameSettings(agent.providerSettings?.noiseReduction,snapshot.boss.research.providerNoiseReduction))throw Error("Provider drift");
- console.info("BALDBOSS_STARTUP_TIMING",JSON.stringify({sessionId:id,step:"provider_config_readback",ms:Date.now()-verifyStart}));const createStart=Date.now();
+ try{const createStart=Date.now();
  // The provider receives only meeting context, never private account identifiers. Memory key intentionally omitted.
  grant=await api.createConnection(agent.id,id,composeMeetingProfile(snapshot.rubric,snapshot.meetingPolicy,prepared.s.initialBrief??"",{integration:isSmoke(prepared.s.configSnapshot),research:snapshot.boss.research.enabled,language:snapshot.boss.research.providerLanguage,persona:snapshot.boss.persona,stagePlan:pinnedStagePlan(prepared.s.configSnapshot)}));
  console.info("BALDBOSS_STARTUP_TIMING",JSON.stringify({sessionId:id,step:"provider_create",ms:Date.now()-createStart}));
@@ -158,12 +162,17 @@ export async function endControlledSession(id:string,reason:string,owner?:string
  const claim=await withDatabase(db=>db.transaction(async tx=>{const {s}=await locked(tx,id,owner);if(s.reconciledAt)return null;const p=state(s);if(stageGuard&&(s.status!=="active"||!p.success||p.data.generation!==stageGuard.generation||p.data.deadline!==stageGuard.deadline||stageBoundaryJob(s)?.tickAt!==stageGuard.tickAt))return null;
   // A setup callback may have read pending just before readiness committed. Recheck under the same session lock.
   if(reason==="setup_deadline"&&s.status==="active"&&(s.contextState as {activeProtection?:boolean}).activeProtection)return null;
- if(job&&(!p.success||p.data.generation!==job.generation||p.data.deadline!==job.deadline))return null;
+ if(job&&(!p.success||p.data.generation!==job.generation||p.data.deadline!==job.deadline)){
+ const prior=(s.contextState as {pendingGuard?:{generation:string;deadline:number}}).pendingGuard;
+ if(!p.success||prior?.generation!==job.generation||prior.deadline!==job.deadline||p.data.phase!=="scheduling"||p.data.scheduleId||s.status!=="pending"||s.providerConnectionId)return null;
+ if(setupLimit(s).getTime()>Date.now())throw Error("Technical setup handoff still in progress");
+ }
+ if(reason==="expired_unbound"&&(s.status!=="pending"||s.providerConnectionId||p.success&&!["waiting","scheduling"].includes(p.data.phase)||setupLimit(s).getTime()>Date.now()))return null;
  if(job&&Date.now()<job.deadline*1000)throw Error("Deadline not reached");
  if(p.success&&(p.data.leaseUntil??0)>Date.now())throw Error("Termination already in progress");
  const live=p.success?{...p.data,leaseUntil:Date.now()+90000}:undefined;
  const patch=live?livePatch(s,live):{rowVersion:s.rowVersion+1,contextState:s.contextState};const timing=meetingTiming(s.contextState);
- await tx.update(sessions).set({...patch,...(timing?{contextState:{...patch.contextState as object,meetingTiming:endClock(timing,new Date())}}:{}),status:"ending",processingState:"finalizing",terminationReason:s.terminationReason??(job&&p.success&&p.data.phase==="waiting"?"pending_admission_expired":reason)}).where(eq(sessions.id,id));
+ await tx.update(sessions).set({...patch,...(timing?{contextState:{...patch.contextState as object,meetingTiming:endClock(timing,new Date())}}:{}),status:"ending",processingState:"finalizing",terminationReason:s.terminationReason??((job&&p.success&&p.data.phase==="waiting"||reason==="expired_unbound"&&!timing)?"pending_admission_expired":reason==="expired_unbound"||reason==="sdk_destroyed"&&s.status==="pending"&&timing&&setupLimit(s).getTime()<=Date.now()?"setup_deadline":reason)}).where(eq(sessions.id,id));
  return {s,p};}));
  if(!claim)return {resolved:true};let connection=claim.s.providerConnectionId;
  try{
@@ -187,6 +196,8 @@ export async function endControlledSession(id:string,reason:string,owner?:string
  throw Error("Provider closure unresolved; reservation retained");
  }
 }
+// Expired, never-bound reservations are safe to release on owner retry.
+export async function cleanupExpiredUnboundAdmissions(owner:string){const rows=await withDatabase(db=>db.select().from(sessions).where(and(eq(sessions.userId,owner),eq(sessions.budgetPool,"reserve"),eq(sessions.status,"pending"))));for(const s of rows){const p=state(s);if(!s.providerConnectionId&&(!p.success||["waiting","scheduling"].includes(p.data.phase))&&setupLimit(s).getTime()<=Date.now())await endControlledSession(s.id,"expired_unbound",owner);}}
 export async function stopAllControlled(){const rows=await withDatabase(db=>db.select({id:sessions.id}).from(sessions).where(and(eq(sessions.budgetPool,"reserve"),inArray(sessions.status,[...unfinishedStatuses]))));let resolved=0;for(const row of rows){try{if((await endControlledSession(row.id,"kill_switch")).resolved)resolved++;}catch{/* retain reservation */}}return {total:rows.length,resolved};}
 
 export async function recoverClosedHistory(owner:string,id:string,verifiedDetail?:z.infer<typeof sessionSchema>){

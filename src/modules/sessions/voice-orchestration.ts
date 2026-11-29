@@ -40,6 +40,7 @@ export function createOpeningOperation(observe:(kind:string)=>void){
   bossSpeech(started:boolean,canceled=false,now=Date.now()){if(started){sawPlayback=true;playbackAt=playbackAt||now;quietAt=0;}if(started&&userSpoke&&(state==="pending"||state==="failed"||state==="requested"||state==="dispatched")){set("natural_response");return;}if(started&&["pending","requested","dispatched","failed"].includes(state))set("speech_observed");else if(!started&&(state==="speech_observed"||state==="natural_response")){if(!canceled&&sawPlayback&&state==="speech_observed")set("completed");else if(canceled)set("failed");}},
   bossTranscript(text:string){if(text.trim())recognizedBoss=true;},
   sample(media:{bossTalking:boolean;userTalking:boolean}|null,now=Date.now()){if(!media)return;if(media.bossTalking){this.bossSpeech(true,false,now);return;}if(!sawPlayback||!recognizedBoss||!["speech_observed","natural_response"].includes(state)||media.userTalking){quietAt=0;return;}if(!quietAt)quietAt=now;if(now-quietAt>=750&&now-playbackAt>=750)set(state==="natural_response"?"superseded":"completed");},
+  recoverBidirectional(deadline:number,now=Date.now()){if(userSpoke&&recognizedBoss&&sawPlayback&&now-playbackAt>=1500&&deadline-now<=8000&&deadline-now>2000&&["speech_observed","natural_response","failed"].includes(state))set("superseded");},
   userPitch(text:string){if(text.trim())userSpoke=true;if(["pending","requested","dispatched","speech_observed","failed","natural_response"].includes(state)&&isSubstantivePitch(text))set("superseded");}
  };
 }
