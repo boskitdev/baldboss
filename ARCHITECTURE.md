@@ -1,23 +1,156 @@
-# BaldBoss architecture
+# BaldBoss — System Architecture
 
-Next.js App Router separates public routes, authenticated UserCP and administrator pages. Clerk provides identity; the server checks local account status and trusted administrator allowlist. Neon PostgreSQL and Drizzle store configuration and meeting data. Transactions lock the budget row, user and session for accounting. SQL migrations and seed are explicit; ordinary builds do not migrate.
+BaldBoss is a configuration-driven evaluation platform implemented as a modular monolith. Napster provides the conversational media and agent layer; BaldBoss owns evaluation state, configuration, persistence, authorization and accounting.
 
-## Configuration and evaluation
+## System overview
 
-A Boss points to an actual Napster agent and published rubric version. Admission pins the Boss revision, rubric, policy and rate assumptions. Published rubric items total 10,000 basis points. The server validates individual results, computes weighted scores only with full coverage, compares compatible assessments and freezes accepted changes into a revised proposal. Incomplete results retain missing coverage and no invented score. Report snapshots are immutable and report-only; PDF and public share use the same allowlisted projection. Private transcript is not part of that projection.
+```mermaid
+flowchart TD
+    U[Browser] --> A[Next.js application]
+    U <-->|Real-time audio and avatar| N[Napster SDK and service]
+    A --> C[Clerk identity]
+    A --> D[(Neon PostgreSQL)]
+    A -->|Server-side API| N
+    N -->|Authenticated tool callback| T[Tool ingress]
+    T --> S[Session and evaluation services]
+    A --> S
+    S --> D
+    S --> Q[QStash scheduler]
+    Q -->|Signed deadline callback| S
+    S --> R[Report projection]
+    R --> P[Report UI and PDF]
+```
 
-## Provider boundaries
+The application is deployed on Vercel. Next.js App Router provides public pages, authenticated user routes, administrator pages, server actions and integration endpoints. External credentials remain in server-side integration modules.
 
-The server owns the Napster key and connection binding. Browser SDK receives a scoped grant once and renders media/partial captions. Browser events are not trusted official assessment writes. Explicit tool ingress authenticates provider requests, validates session tags against authenticated provider state, and validates tool arguments and scope. Provider connection creation is not retried blindly. The final history adapter only reconciles authenticated closed-session history and retains unknown stage attribution as such.
+## Code organization
 
-The QStash callback verifies signature, body and destination; separate stage watchdog and absolute deadline jobs are bound to the session generation. Stage work uses server deadlines, frozen proposal candidates and persisted assessment state. If no usable assessment arrives, the report remains partial. The deadline worker attempts termination and verifies closure before accounting. Retries do not guarantee a hard provider-side lifetime. Unsupported reconnect falls back to recovery/termination of the existing meeting, never a second connection.
+| Location | Responsibility |
+| --- | --- |
+| `src/app` | Routes, page composition, server actions and HTTP handlers |
+| `src/common` | Shared UI, authentication guards and validation |
+| `src/config` | Policy definitions and resolution |
+| `src/modules/admin` | Evaluation Studio and administrative operations |
+| `src/modules/bosses` | Catalog and configuration snapshots |
+| `src/modules/rubrics` | Published rubric context |
+| `src/modules/sessions` | Admission, connection, stage lifecycle, tools and history |
+| `src/modules/evaluation` | Assessment validation, weighted scoring and persistence |
+| `src/modules/reports` | Report finalization, projections, sharing and PDF rendering |
+| `src/modules/users` | Account provisioning |
+| `src/integrations` | Database, Napster and scheduler adapters |
+| `drizzle` | Versioned SQL migrations and migration metadata |
+| `tests` | Unit and isolated integration tests |
+| `scripts` | Explicit seed, verification and diagnostic operations |
 
-## Security and deployment
+## Configuration model
 
-Preview writes require an isolated branch marker. Quota uses append-only ledger entries, idempotency keys and materialized counters. Uncertain creation/closure retains reservation. Provider tools cannot grant quota or change account roles. Share links use random tokens stored only as hashes; revocation cannot recall downloaded files. Public live access remains disabled; real provider media, callbacks, isolation, billing, scheduler delivery and judging-period access are pending acceptance. Never expose internal planning documents or credentials.
+A Boss is an application record mapped to a Napster Omniagent. It contains display information, persona instructions, a published rubric version, research settings and meeting-policy overrides. The provider mapping supplies the agent identity and media configuration.
 
-Scheduler capacity is maintained in the existing locked app_config usage policy (no new tables), distinguishing unallocated capacity, observed delivery attempts, and outstanding operation exposure. The application ceiling remains 500; no automatic daily reset until the account-specific reset boundary and external usage are verified. Live provider workloads are restricted to production to avoid independent preview allocations against the shared QStash account. Stage publishes occur after transition commit; the independent absolute deadline remains the fallback if a stage publish fails. Uncertain publish results are not retried blindly. Administrator reconciliation checks authenticated provider logs and requests cancellation of obsolete jobs; only terminal evidence releases unconsumed exposure.
+Criteria and rubrics are versioned. Each published rubric assigns weights totaling 10,000 basis points (100%). Publication preserves immutable versions; new sessions can use new versions without rewriting historical evaluations.
 
-Provider documentation dated 2026-10-30 describes credit-exhaustion shutdown and rejection of new sessions; neither this statement nor SDK inactivity handling establishes an account-specific maximum spend. The supervised test policy requires independent billing confirmation or explicit owner approval of residual risk; public admission remains a separate closed gate.
+Admission resolves the selected Boss, global policy and Boss-specific overrides into a pinned session configuration snapshot. The evaluation engine reads that snapshot, not mutable catalog records. Nico Dramma is an initial seed configuration; runtime services do not require that particular Boss, provider ID or rubric.
 
-Supervised test mode uses the global transactional reservation lock and a persisted exact Clerk identity, selected Boss, and owner risk revision. A draft Boss with a published rubric and matched provider configuration is reachable only through the approved supervised route. Initial smoke uses 60 seconds from admission, with a separate 45-second ordinary stop before provider creation; no pitch extension, assessment, automatic paid retry or reconnect. Evaluation requires a settled smoke for that identity and Boss plus administrator confirmation of real interaction. Provider inventory must be clear before creation and after confirmed closure, and unresolved previous sessions block new tests. The price reserve is a conservative application estimate, not a guaranteed financial bound. Public admission remains independently denied.
+## Meeting lifecycle
+
+```mermaid
+flowchart TD
+    A[Select Boss and prepare] --> B[Authenticate and reserve allowance]
+    B --> C[Pin configuration and establish deadline]
+    C --> D[Bind provider connection and issue scoped grant]
+    D --> E[Pitch]
+    E --> F[Freeze original proposal]
+    F --> G[Initial assessment]
+    G --> H[Roast and Improve]
+    H --> I[Accept or reject proposed changes]
+    I --> J[Freeze resulting proposal]
+    J --> K[Final assessment]
+    K --> L[Verdict and report]
+    L --> M[Terminate and reconcile]
+```
+
+This is the normal workflow. Timeout, disconnect, provider failure and incomplete assessment paths can produce a partial report or an unresolved session instead of a complete evaluation.
+
+The server owns session identity, stage transitions, proposal revisions and deadlines. Browser controls request actions; they do not directly set authoritative scores or accounting state.
+
+Accepted contributions are applied to the original proposal to construct the revised snapshot. If no changes are accepted, the resulting proposal can remain identical. Research findings are stored separately from proposal changes.
+
+## Napster integration
+
+The browser uses the Napster Companion SDK to render the avatar and exchange real-time audio. The server owns provider credentials, connection creation and binding. Scoped browser grants avoid exposing the provider API key.
+
+Provider tools enter through an authenticated server endpoint. The application resolves the session binding, verifies provider state, validates arguments and dispatches the operation to domain services. Successful tool calls can be recorded in audit logs.
+
+Representative tool responsibilities:
+
+| Tool | Responsibility |
+| --- | --- |
+| `get_session_state` | Retrieve pinned session context, proposal and available evidence |
+| `get_evaluation_rubric` | Retrieve the evaluation framework |
+| `submit_assessment` | Validate and persist criterion-level assessment |
+| `record_evidence` | Persist research findings with source metadata |
+| `propose_change` | Create a proposed contribution for user review |
+| `update_context` | Record structured session context |
+
+The application defines additional tool contracts for stage requests, review finalization and panel focus. Explicit user actions remain authoritative for contribution acceptance and extension decisions. A defined contract does not imply that every tool is attached to every provider agent or has passed live acceptance.
+
+Browser captions are not authoritative assessment writes. Authenticated closed-session history can be reconciled after termination, retaining unknown stage attribution rather than inventing it. Research URLs are source metadata, not proof of independent verification.
+
+## Evaluation and reporting
+
+Napster produces structured criterion-level assessment inputs. The server validates rubric membership, score ranges, evidence references and criterion policies.
+
+For full coverage, the weighted score is:
+
+```text
+score = sum(criterion_score * weight_bps) / 10000
+coverage = sum(scored_weight_bps) / 10000
+```
+
+The current engine withholds the official aggregate and verdict when coverage is incomplete. Individual scores and coverage remain available. Missing criteria are not scored as zero. Before/after comparisons use the pinned rubric, and criterion deltas require a numeric result in both assessments.
+
+Reports retain the original and resulting proposal, assessments, coverage, accepted contributions, research and verdict where available. Immutable report snapshots prevent subsequent configuration edits from changing historical results.
+
+A shared report projection powers the report UI, PDF export and public share routes. Public sharing uses opaque tokens stored as hashes, with expiration and revocation controls. Private transcripts and provider credentials are excluded from shared reports.
+
+## Persistence
+
+Neon PostgreSQL is the system of record. Drizzle provides typed schema definitions and explicit migrations.
+
+| Domain | Tables |
+| --- | --- |
+| Identity | users |
+| Configuration | criteria, criterion_versions, rubrics, rubric_versions, rubric_items, bosses |
+| Meetings | sessions, session_messages, session_events, proposal_revisions |
+| Evaluation | assessments, assessment_items, contributions, research_findings |
+| Reporting | evaluation_reports, report_shares |
+| Operations | usage_ledger, app_config, audit_logs |
+
+Transactions coordinate admission, allowance reservation, state mutations and settlement. Idempotency keys and database constraints protect against duplicate mutations. Ordinary builds do not execute migrations.
+
+## Deadlines and accounting
+
+QStash delivers signed stage and absolute-deadline callbacks independently of browser timers. Jobs are bound to session state or generation so obsolete work can be rejected. Stage processing and provider termination are separate responsibilities.
+
+The accounting layer reserves quota and estimated exposure before admitting a meeting. Uncertain creation or closure retains outstanding reservations. Settlement depends on confirmed provider closure and finalized usage, not merely a browser disconnect.
+
+The scheduler also tracks capacity and outstanding operation exposure. Independent callback delivery is not a guarantee of an absolute provider-side lifetime or maximum financial loss.
+
+Public access and controlled evaluation access are distinct policies. The repository contains supervised admission, inventory checks, reconciliation and administrator controls. Their effective behavior depends on deployed configuration; provider-side spending bounds and full isolation require separate verification.
+
+## Security boundaries
+
+- Clerk authenticates identities; server guards enforce local account status, ownership and administrator allowlists.
+- Provider secrets, signing keys and database credentials remain server-side.
+- Tool callbacks and scheduler callbacks require authenticated ingress and valid session binding.
+- Official assessment results pass server-side validation.
+- Administrative operations enforce authorization independently of UI visibility.
+- Report sharing exposes only the report projection and cannot revoke already downloaded files.
+- Isolated database tests are separated from live data.
+
+## Operational verification
+
+Live development sessions have demonstrated avatar/voice interaction, successful provider tool callbacks, persisted criterion assessments and research findings. This evidence does not establish complete coverage, successful revisions, verified sources or reliable reconnect in every meeting.
+
+The application supports partial outcomes when evaluation inputs are insufficient. Provider availability, account credits, access policies and judging-period credentials remain deployment dependencies.
+
+For setup and verification commands, see [README.md](README.md) and [.env.example](.env.example).
