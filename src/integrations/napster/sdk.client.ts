@@ -9,10 +9,10 @@ export type BrowserSessionStatus="entry"|"loading"|"permissionPending"|"permissi
 type Options={generationId:string;mountContainer:HTMLElement;getToken:()=>Promise<{token:string;connection:{id:string}}>;onConnectionId:(id:string)=>void;onInitialized?:()=>void;onAvatarReady?:(ready:boolean)=>void;onEvent:(event:VoiceEvent)=>void;onDiagnostic?:(kind:string)=>void;onStatus:(status:BrowserSessionStatus)=>void;onInterrupt?:(state:InterruptState)=>void};
 // No admission route exists in Foundation/P0. The caller must supply a server-authorized, single-use token getter.
 export function createNapsterBrowserAdapter(options:Options){
- let instance:NapsterCompanionApiInstance|null=null,active=true,started=false,ready=false,tokenUsed=false,dispatching=false;
+ let instance:NapsterCompanionApiInstance|null=null,active=true,started=false,ready=false,tokenUsed=false,dispatching=false,terminalStatus=false;
  const speech=createSpeechCoordinator(1500,kind=>options.onDiagnostic?.(kind)),interruption=createInterruptControl();let reported:InterruptState="idle";function reportInterrupt(){const next=interruption.state();if(next===reported)return;reported=next;if(next==="confirmed")speech.cancelPlayback();options.onDiagnostic?.("user_interrupt_"+next);options.onInterrupt?.(next);}
- const sink=createScopedEventSink(options.generationId,event=>{if(event.type==="connection"){if(event.state==="failed"){ready=false;options.onStatus("failed");}}speech.observe(event);options.onEvent(event);interruption.observe(event);reportInterrupt();});
- function status(value:BrowserSessionStatus){if(active){ready=value==="readyAudio"||value==="readyVideo";options.onStatus(value);}}
+ const sink=createScopedEventSink(options.generationId,event=>{if(event.type==="connection"){if(event.state==="failed"){status("failed");}}speech.observe(event);options.onEvent(event);interruption.observe(event);reportInterrupt();});
+ function status(value:BrowserSessionStatus){if(!active||terminalStatus)return;const terminal=value==="failed"||value==="disconnected"||value==="ended";if(terminal)terminalStatus=true;ready=value==="readyAudio"||value==="readyVideo";options.onStatus(value);}
  function current(){if(!active||!ready||!instance)throw Error("Provider session not ready");return instance;}
  return {
  async connect(){

@@ -25,6 +25,13 @@ export function createMicOwnership(observe:(kind:string)=>void){
   state(){return {intent,system,actual};}
  };
 }
+// Mandatory server-committed scoring is a protected phase, not an ordinary timer response.
+export function assessmentInputOwned(v:{scoring:boolean;fromTool:boolean;alreadyOwned:boolean;userTalking:boolean;bossTalking:boolean;busy:boolean;pendingFinal:boolean}){
+ return v.scoring&&(v.alreadyOwned||!v.fromTool||!v.userTalking&&!v.bossTalking&&!v.busy&&!v.pendingFinal);
+}
+export function assessmentDispatchReady(v:{now:number;deadline:number;mutedAt:number;quietAt:number;continuation:number;muted:boolean;userTalking:boolean;bossTalking:boolean;busy:boolean;pendingFinal:boolean}){
+ return v.muted&&v.mutedAt>0&&v.quietAt>0&&!v.userTalking&&!v.bossTalking&&!v.busy&&!v.pendingFinal&&v.now-Math.max(v.mutedAt,v.quietAt)>=v.continuation&&v.now+2000<v.deadline;
+}
 export type OpeningState="pending"|"requested"|"dispatched"|"speech_observed"|"completed"|"superseded"|"failed"|"natural_response";
 export function createOpeningOperation(observe:(kind:string)=>void){
  let state:OpeningState="pending",attempted=false,userSpoke=false,dispatchedAt=0,sawPlayback=false,playbackAt=0,recognizedBoss=false;
