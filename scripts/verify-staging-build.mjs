@@ -45,7 +45,11 @@ if(e.VERCEL_ENV!=="preview"||e.VERCEL_GIT_COMMIT_REF!=="live-hardening"||e.BALDB
 if(e.VERCEL_GIT_REPO_OWNER!=="boskitdev"||e.VERCEL_GIT_REPO_SLUG!=="baldboss"||e.VERCEL_BRANCH_URL!=="baldboss-git-live-hardening-boskit.vercel.app"||e.BALDBOSS_PREVIEW_ISOLATED!=="1"||e.BALDBOSS_DEADLINE_URL!=="https://baldboss-git-live-hardening-boskit.vercel.app/api/internal/deadline")throw Error("Invalid staging metadata");
 const db=new URL(e.DATABASE_URL??"");if(!["ep-long-truth-bb53huab-pooler.c-15.us-east-1.aws.neon.tech","ep-long-truth-bb53huab.c-15.us-east-1.aws.neon.tech"].includes(db.hostname))throw Error("Unexpected database");
 const sql=neon(e.DATABASE_URL);
-const [g]=await sql`SELECT live_enabled,reserve_reserved_microusd,usage_policy->>'controlledTestEnabled' AS controlled,usage_policy->'stagingHandoff'->>'productionBudgetLocked' AS locked,(SELECT count(*)::int FROM sessions WHERE budget_pool='reserve' AND reconciled_at IS NULL) AS unresolved FROM app_config WHERE id='global'`;
+let [g]=await sql`SELECT live_enabled,reserve_reserved_microusd,usage_policy->>'controlledTestEnabled' AS controlled,usage_policy->'stagingHandoff'->>'productionBudgetLocked' AS locked,(SELECT count(*)::int FROM sessions WHERE budget_pool='reserve' AND reconciled_at IS NULL) AS unresolved FROM app_config WHERE id='global'`;
+if(g&&!g.live_enabled&&g.controlled==="true"&&g.locked==="true"&&g.unresolved===0&&String(g.reserve_reserved_microusd)==="0"){
+ const pause=spawnSync(process.execPath,["--conditions=react-server","--import","tsx","scripts/sync-nico-configuration.ts","--pause-for-revision-22"],{stdio:"inherit",env:e,timeout:120000});if(pause.status!==0)throw Error("Audited quiescent maintenance pause failed");
+ [g]=await sql`SELECT live_enabled,reserve_reserved_microusd,usage_policy->>'controlledTestEnabled' AS controlled,usage_policy->'stagingHandoff'->>'productionBudgetLocked' AS locked,(SELECT count(*)::int FROM sessions WHERE budget_pool='reserve' AND reconciled_at IS NULL) AS unresolved FROM app_config WHERE id='global'`;
+}
 if(!g||g.live_enabled||g.controlled==="true"||g.locked!=="true")throw Error("Staging must be disabled, handed off and settled before build tests");
 const recovery=g.unresolved>0;
 if(!recovery&&String(g.reserve_reserved_microusd)!=="0")throw Error("Unexpected reservation");

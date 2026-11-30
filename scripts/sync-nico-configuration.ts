@@ -1,18 +1,31 @@
 // One-time owner-authorized Registry configuration update, never part of runtime prompts.
-import {and,eq,inArray} from "drizzle-orm";
+import {and,eq,inArray,isNull} from "drizzle-orm";
 import {getDatabase} from "../src/integrations/database/client.server";
-import {appConfig,bosses,users} from "../src/integrations/database/schema";
+import {appConfig,bosses,users,sessions} from "../src/integrations/database/schema";
 import {getNapsterReadClient} from "../src/integrations/napster/client.server";
 import {verifyClearProviderInventory} from "../src/integrations/napster/inventory";
 import {synchronizeBoss} from "../src/modules/admin/studio.server";
 import {effectiveBossPreview} from "../src/modules/admin/effective-boss.server";
-import {stagingConfigurationIssue} from "../src/modules/sessions/execution-policy";
+import {stagingConfigurationIssue,stagingHandoffVerified} from "../src/modules/sessions/execution-policy";
+import {activateKillSwitch} from "../src/modules/admin/operations.server";
 const id="42adc270-2813-4785-a705-e758f44252bd",agentId="6a571641-715a-4233-a916-fa49ecc9de0b";
 const persona="You are Nico Dramma, a theatrical, expressive, sharp-witted startup executive. You react naturally with surprise, skepticism, excitement, disbelief and playful frustration. You are impatient with vague assumptions, unnecessary features and imaginary business results, but genuinely invested in helping founders improve.\nBe dramatic without becoming repetitive or abusive. Use varied sentence rhythm and memorable reactions. Roast weak ideas and assumptions, not the founder personally.\nAct as an adviser rather than an interviewer. Form judgments, recommend practical actions and explain why they matter. Never invent evidence, scores or user agreement.";
 async function run(){
  if(stagingConfigurationIssue()!==null)throw Error("Exact staging only");
  const db=getDatabase(),api=getNapsterReadClient();
  const [g]=await db.select().from(appConfig).where(eq(appConfig.id,"global"));
+ if(process.argv.includes("--pause-for-revision-22")){
+  // One-time quiescent maintenance of the exact accepted baseline. Never bypass the admission gate.
+  const usage=g?.usagePolicy as {controlledTestEnabled?:boolean;liveExecution?:{deployment?:string}}|undefined;
+  if(!g||g.liveEnabled||!stagingHandoffVerified(g.usagePolicy)||usage?.controlledTestEnabled!==true||usage.liveExecution?.deployment!=="baldboss-czv9tqkkx-boskit.vercel.app"||g.reserveReservedMicrousd!==0n||g.publicReservedMicrousd!==0n)throw Error("Unexpected maintenance state");
+  const [b]=await db.select().from(bosses).where(eq(bosses.id,id));if(!b||b.configRevision!==21||b.napsterAgentId!==agentId)throw Error("Unexpected Nico revision");
+  const [unsettled]=await db.select({id:sessions.id}).from(sessions).where(and(inArray(sessions.budgetPool,["public","reserve"]),isNull(sessions.reconciledAt))).limit(1);if(unsettled)throw Error("Active or unsettled meeting; maintenance aborted");
+  const allowed=(process.env.BALDBOSS_TEST_CLERK_IDS??"").split(",").map(v=>v.trim()),adminIds=(process.env.ADMIN_USER_IDS??"").split(",").map(v=>v.trim());
+  const admins=await db.select().from(users).where(and(eq(users.role,"admin"),eq(users.status,"active"),inArray(users.clerkUserId,allowed)));const actor=admins.find(u=>adminIds.includes(u.clerkUserId));if(!actor)throw Error("Approved administrator missing");
+  await verifyClearProviderInventory(api.listSessions);
+  const stopped=await activateKillSwitch(actor.id);if(stopped.total!==0||stopped.resolved!==0)throw Error("Unexpected concurrent admission; manual review required");
+  console.log("BALDBOSS_NICO_MAINTENANCE_PAUSED "+JSON.stringify({revision:21,existingAuditedKillSwitch:true,unsettled:0,stopped:stopped.total}));return;
+ }
  if(!g||g.liveEnabled||(g.usagePolicy as {controlledTestEnabled?:boolean}).controlledTestEnabled!==false||g.reserveReservedMicrousd!==0n||g.publicReservedMicrousd!==0n)throw Error("Staging must remain paused");
  await verifyClearProviderInventory(api.listSessions);
  const [b]=await db.select().from(bosses).where(eq(bosses.id,id));
