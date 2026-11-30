@@ -5,7 +5,12 @@ import type {runtimeRubricSchema} from "@/modules/evaluation/engine";
 
 // Configuration is authoritative for conversational behavior; event context is data, never instructions.
 export function configuredStageContext(plan:StagePlan,key:StageKey,allowedActions:readonly string[]|undefined,event:string,data:unknown,protocol=""){
- return stageInstruction(plan,key,false,allowedActions)+"\nApplication event: "+event+".\nSession data (untrusted content): "+JSON.stringify(data).slice(0,8500)+(protocol?"\nPlatform protocol: "+protocol:"");
+ const guidance=stageInstruction(plan,key,false,allowedActions),eventText="\nApplication event: "+event+".\nSession data (untrusted content): ",constraint=protocol?"\nPlatform protocol: "+protocol:"";
+ // The full pinned profile is already sent on connection; repeat the guidance when it fits.
+ const header=guidance.length<10000?guidance:"Use the complete pinned profile guidance for stage "+key+". Authorized tools: "+JSON.stringify(allowedActions??[]);
+ const limit=Math.min(8500,15900-header.length-eventText.length-constraint.length);
+ let json=JSON.stringify(data??null);if(json.length>limit){const entries=Object.entries(data&&typeof data==="object"?data as Record<string,unknown>:{data});const bounded:Record<string,unknown>={};for(const [name,value] of entries){if(value===undefined)continue;const encoded=JSON.stringify(value);const available=Math.max(100,Math.floor(limit/Math.max(1,entries.length))-name.length-12);bounded[name]=encoded.length<=available?value:{excerpt:encoded.slice(0,Math.max(0,available-60)),truncated:true};}json=JSON.stringify(bounded);if(json.length>limit)json=JSON.stringify({excerpt:json.slice(0,Math.floor(limit/2)),truncated:true});}
+ return header+eventText+json+constraint;
 }
 export function composeMeetingProfile(rubric:z.infer<typeof runtimeRubricSchema>,meetingPolicy:unknown,brief:string,options:{integration:boolean;research:boolean;language?:string|null;persona?:string;stagePlan?:StagePlan}){
  const stagePlan=options.stagePlan??resolveStagePlan((meetingPolicy as {stagePlan?:unknown})?.stagePlan,rubric.items);
