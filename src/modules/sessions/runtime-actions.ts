@@ -24,6 +24,6 @@ export function runtimeStageActions(snapshot:unknown,stage:string,processing:str
 }
 export function runtimeStageInstruction(snapshot:unknown,stage:string,processing:string,context:unknown){
  const capture=stage==="pitch"&&processing==="initial_assessment"&&(context as {pitchCapturePending?:boolean}|null)?.pitchCapturePending===true;
- if(capture)return "PITCH CAPTURE ONLY. Do not speak, ask questions, or start research. Freeze only substantive user-provided facts; preserve unknowns. Wait for the separate assessment instruction. Allowed tools: "+runtimeStageActions(snapshot,stage,processing,context).join(", ")+ ".";
+ if(capture)return "PITCH CAPTURE ONLY. Internal operation; no conversational response or new research. Freeze bounded user observations, preserve uncertainty. Allowed tools: "+runtimeStageActions(snapshot,stage,processing,context).join(", ")+ ".";
  return stageInstruction(pinnedStagePlan(snapshot),stageKey(stage,processing,capture),capture,runtimeStageActions(snapshot,stage,processing,context));
 }
