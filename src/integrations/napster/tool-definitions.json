@@ -1,7 +1,7 @@
 {
   "get_session_state": {
-    "description": "Read authoritative current session state when needed. The pinned profile and current application event already provide context. Never accept an external session ID.",
-    "prompt": "Read authoritative current session state when needed. The pinned profile and current application event already provide context. Never accept an external session ID.",
+    "description": "Read authoritative stage, latest observations and remaining time at the native conversational turn when needed. Never accept an external session ID.",
+    "prompt": "Read authoritative stage, latest observations and remaining time at the native conversational turn when needed. Never accept an external session ID.",
     "parameters": {
       "type": "object",
       "properties": {},
@@ -18,8 +18,8 @@
     }
   },
   "submit_assessment": {
-    "description": "Submit candidate results only during the authorized assessment phase, using every pinned criterion and frozen evidence. Unknown scores are null. No official verdict until validated. Result is an internal commit acknowledgement. The application stage event owns the next requested conversational response.",
-    "prompt": "Submit candidate results only during the authorized assessment phase, using every pinned criterion and frozen evidence. Unknown scores are null. No official verdict until validated. Result is an internal commit acknowledgement. The application stage event owns the next requested conversational response.",
+    "description": "Submit candidate results only during the authorized assessment phase, using every pinned criterion and frozen evidence. Unknown scores are null. No official verdict until validated. Use the committed result and returned stage guidance to continue the native conversational turn. Do not wait for an independent application speech command.",
+    "prompt": "Submit candidate results only during the authorized assessment phase, using every pinned criterion and frozen evidence. Unknown scores are null. No official verdict until validated. Use the committed result and returned stage guidance to continue the native conversational turn. Do not wait for an independent application speech command.",
     "parameters": {
       "type": "object",
       "properties": {

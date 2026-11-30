@@ -8,7 +8,7 @@ import {getNapsterReadClient} from "@/integrations/napster/client.server";
 import {stageBoundaryJob,type DeadlineJob} from "@/integrations/scheduler/qstash";
 import {endingPolicy} from "@/config/ending-policy";
 import {readEndingState} from "./ending-state";
-import {freezePitch,freezeRevision,enterImprovement,enterVerdict,beginPitchCapture,openVerdictDecision,finishChallengeRound,acknowledgePitchWarning,offerPitchExtension} from "./lifecycle.server";
+import {freezePitch,freezeRevision,enterImprovement,enterVerdict,beginPitchCapture,openVerdictDecision,finishChallengeRound,acknowledgePitchWarning,markPitchBoundaryPending} from "./lifecycle.server";
 import {finalizeReport} from "@/modules/reports/report.server";
 import {endControlledSession,verifyLiveStageProvider} from "./connection.server";
 import {recoverPitch,pitchRecoveryBounds} from "./pitch-recovery";
@@ -36,7 +36,7 @@ export async function runStageWatchdog(job:DeadlineJob){
   const now=Date.now(),key="watchdog:"+s.rowVersion;
   const extension=(s.contextState as {extensionDecision?:import("./compact-policy").ExtensionDecision}).extensionDecision;
   if(s.currentStage==="pitch"&&s.processingState==="idle"&&extension?.state==="reserved"&&extension.warningDeadline&&Date.parse(extension.warningDeadline)<=now){try{await acknowledgePitchWarning(s.userId,s.id,s.rowVersion,key,extension.id,"bounded_fallback");}catch{const current=(await db.select().from(sessions).where(eq(sessions.id,s.id)))[0];if(current?.status==="active"&&current.rowVersion===s.rowVersion)await beginPitchCapture(s.userId,s.id,s.rowVersion,key+":capture","other_authorized_recovery",extension.id);}return;}
-  if(s.currentStage==="pitch"&&s.processingState==="idle"&&!extension&&s.stageDeadlineAt&&s.stageDeadlineAt.getTime()>now){const c=s.contextState as {stageTargetAt?:string;pitchBoundaryChecked?:string};const policy=(s.configSnapshot as {meetingPolicy:{optionalTimeStrategy?:string;pitchWarningSeconds:number}}).meetingPolicy;if(policy.optionalTimeStrategy&&c.stageTargetAt&&c.pitchBoundaryChecked!==c.stageTargetAt&&now>=pitchWarningAt(Date.parse(c.stageTargetAt),s.stageDeadlineAt.getTime(),policy.pitchWarningSeconds)){await offerPitchExtension(s.userId,s.id,s.rowVersion,key+":offer",c.stageTargetAt);return;}}
+  if(s.currentStage==="pitch"&&s.processingState==="idle"&&!extension&&s.stageDeadlineAt&&s.stageDeadlineAt.getTime()>now){const c=s.contextState as {stageTargetAt?:string;pitchBoundaryChecked?:string;pitchBoundaryPendingAt?:string};const policy=(s.configSnapshot as {meetingPolicy:{optionalTimeStrategy?:string;pitchWarningSeconds:number}}).meetingPolicy;if(policy.optionalTimeStrategy&&c.stageTargetAt&&c.pitchBoundaryChecked!==c.stageTargetAt&&c.pitchBoundaryPendingAt!==c.stageTargetAt&&now>=pitchWarningAt(Date.parse(c.stageTargetAt),s.stageDeadlineAt.getTime(),policy.pitchWarningSeconds)){await markPitchBoundaryPending(s.userId,s.id,s.rowVersion,key+":pending",c.stageTargetAt);return;}}
   if(s.currentStage==="verdict"){
    const e=readEndingState(s.contextState);
    if(e&&endingPolicy(s.configSnapshot)){
