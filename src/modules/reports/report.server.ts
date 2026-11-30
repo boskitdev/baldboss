@@ -3,7 +3,7 @@ import {currentAssessment} from "@/modules/evaluation/current-assessment";
 import {and,eq,asc,desc,sql} from "drizzle-orm";
 import {z} from "zod";
 import {withDatabase} from "@/integrations/database/transaction.server";
-import {sessions,proposalRevisions,assessments,assessmentItems,contributions,researchFindings,evaluationReports} from "@/integrations/database/schema";
+import {sessions,proposalRevisions,assessments,assessmentItems,contributions,researchFindings,evaluationReports,sessionEvents} from "@/integrations/database/schema";
 import {endingPolicy} from "@/config/ending-policy";
 import {runtimeRubricSchema,proposalSchema,evaluate,compareEvaluations,type Evaluation} from "@/modules/evaluation/engine";
 export async function finalizeReport(ownerId:string,sessionId:string){
@@ -15,8 +15,11 @@ export async function finalizeReport(ownerId:string,sessionId:string){
  const config=z.object({boss:z.object({name:z.string(),configRevision:z.number().int()}),rubric:runtimeRubricSchema}).parse(s.configSnapshot);
  const revisions=await tx.select().from(proposalRevisions).where(eq(proposalRevisions.sessionId,s.id)).orderBy(asc(proposalRevisions.revisionNo));
  const original=revisions.find(x=>x.revisionNo===0),revised=revisions.find(x=>x.revisionNo===1);
- const rows=await tx.select().from(assessments).where(eq(assessments.sessionId,s.id)).orderBy(desc(assessments.revisionNo));
+ let rows=await tx.select().from(assessments).where(eq(assessments.sessionId,s.id)).orderBy(desc(assessments.revisionNo));
  const evidence=await tx.select().from(researchFindings).where(eq(researchFindings.sessionId,s.id));const allowed=new Set(evidence.map(e=>e.id));
+ // A previously validated native submission remains usable if the meeting closes before its one retry.
+ const pending=(s.contextState as {pendingFinalAssessment?:{result:Evaluation};assessmentEvidenceIds?:string[]}).pendingFinalAssessment;
+ if(s.status==="ending"&&pending&&revised&&!rows.some(a=>a.phase==="final")){const frozen=new Set((s.contextState as {assessmentEvidenceIds?:string[]}).assessmentEvidenceIds??[]);const candidate=evaluate({phase:"final",items:pending.result.items},config.rubric,new Set(evidence.filter(e=>frozen.has(e.id)).map(e=>e.id)));const now=new Date();const [saved]=await tx.insert(assessments).values({sessionId:s.id,rubricVersionId:config.rubric.id,proposalRevisionId:revised.id,phase:"final",revisionNo:0,status:candidate.status,score:candidate.score?.toFixed(2),coverageBps:candidate.coverageBps,verdictCode:candidate.verdict,attemptCount:1,finalizedAt:now}).returning();await tx.insert(assessmentItems).values(candidate.items.map(i=>({assessmentId:saved.id,rubricVersionId:config.rubric.id,rubricItemId:i.rubricItemId,status:i.status,score:i.score?.toFixed(2),rationale:i.rationale,evidenceRefs:i.evidenceIds})));await tx.insert(sessionEvents).values({sessionId:s.id,sequence:s.nextTimelineSequence,eventType:"final_assessment_completed",stage:s.currentStage,processingState:s.processingState,idempotencyKey:"assessment:final",payload:{assessmentId:saved.id,revisionNo:0,coverageBps:candidate.coverageBps,source:"validated_preclosure_submission"},occurredAt:now});await tx.update(sessions).set({contextState:{...s.contextState as object,pendingFinalAssessment:null},nextTimelineSequence:s.nextTimelineSequence+1n,rowVersion:s.rowVersion+1,updatedAt:now}).where(eq(sessions.id,s.id));rows=[saved,...rows];}
  async function read(phase:"initial"|"final"):Promise<{id:string;result:Evaluation}|null>{
  const a=currentAssessment(rows,phase);if(!a||!a.finalizedAt||!["complete","partial"].includes(a.status))return null;
  if(a.rubricVersionId!==config.rubric.id||a.proposalRevisionId!==(phase==="initial"?original?.id:revised?.id))throw Error("Assessment reference mismatch");
