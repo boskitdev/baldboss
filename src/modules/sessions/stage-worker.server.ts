@@ -8,12 +8,13 @@ import {getNapsterReadClient} from "@/integrations/napster/client.server";
 import {stageBoundaryJob,type DeadlineJob} from "@/integrations/scheduler/qstash";
 import {endingPolicy} from "@/config/ending-policy";
 import {readEndingState} from "./ending-state";
-import {freezePitch,freezeRevision,enterImprovement,enterVerdict,beginPitchCapture,openVerdictDecision,finishChallengeRound,acknowledgePitchWarning} from "./lifecycle.server";
+import {freezePitch,freezeRevision,enterImprovement,enterVerdict,beginPitchCapture,openVerdictDecision,finishChallengeRound,acknowledgePitchWarning,offerPitchExtension} from "./lifecycle.server";
 import {finalizeReport} from "@/modules/reports/report.server";
 import {endControlledSession} from "./connection.server";
 import {recoverPitch,pitchRecoveryBounds} from "./pitch-recovery";
 import {proposalSchema} from "@/modules/evaluation/engine";
 import {needsPitchCapture} from "./compact-policy";
+import {pitchWarningAt} from "./pitch-boundary";
 import {clockPolicy,meetingTiming,activeLimit} from "./meeting-clock";
 import {reservationPolicy} from "./admission";
 // Only authenticated scheduler ingress invokes this worker. Absolute stop is a separate job.
@@ -33,7 +34,8 @@ export async function runStageWatchdog(job:DeadlineJob){
   const reserveAt=activeLimit(s).getTime()-p.finalizationReserveSeconds*1000;
   const now=Date.now(),key="watchdog:"+s.rowVersion;
   const extension=(s.contextState as {extensionDecision?:import("./compact-policy").ExtensionDecision}).extensionDecision;
-  if(s.currentStage==="pitch"&&s.processingState==="idle"&&extension?.state==="reserved"&&extension.warningDeadline&&Date.parse(extension.warningDeadline)<=now){try{await acknowledgePitchWarning(s.userId,s.id,s.rowVersion,key,extension.id,"bounded_fallback");}catch{await beginPitchCapture(s.userId,s.id,s.rowVersion,key+":capture");}return;}
+  if(s.currentStage==="pitch"&&s.processingState==="idle"&&extension?.state==="reserved"&&extension.warningDeadline&&Date.parse(extension.warningDeadline)<=now){try{await acknowledgePitchWarning(s.userId,s.id,s.rowVersion,key,extension.id,"bounded_fallback");}catch{const current=(await db.select().from(sessions).where(eq(sessions.id,s.id)))[0];if(current?.status==="active"&&current.rowVersion===s.rowVersion)await beginPitchCapture(s.userId,s.id,s.rowVersion,key+":capture","other_authorized_recovery",extension.id);}return;}
+  if(s.currentStage==="pitch"&&s.processingState==="idle"&&!extension&&s.stageDeadlineAt&&s.stageDeadlineAt.getTime()>now){const c=s.contextState as {stageTargetAt?:string;pitchBoundaryChecked?:string};const policy=(s.configSnapshot as {meetingPolicy:{optionalTimeStrategy?:string;pitchWarningSeconds:number}}).meetingPolicy;if(policy.optionalTimeStrategy&&c.stageTargetAt&&c.pitchBoundaryChecked!==c.stageTargetAt&&now>=pitchWarningAt(Date.parse(c.stageTargetAt),s.stageDeadlineAt.getTime(),policy.pitchWarningSeconds)){await offerPitchExtension(s.userId,s.id,s.rowVersion,key+":offer");return;}}
   if(s.currentStage==="verdict"){
    const e=readEndingState(s.contextState);
    if(e&&endingPolicy(s.configSnapshot)){
@@ -59,7 +61,7 @@ export async function runStageWatchdog(job:DeadlineJob){
    const context=s.contextState as {pitchCandidate?:unknown;extensionDecision?:unknown};
    // Never copy private transcript turns into a shareable proposal/report. Use a structured candidate captured before the boundary, or the user brief.
    const proposal=proposalSchema.safeParse(context.pitchCandidate??{summary:s.initialBrief??"",fields:{}});
-   if(needsPitchCapture(proposal.success,!!context.extensionDecision,s.budgetPool==="public"||(s.configSnapshot as {supervisedMode?:unknown}).supervisedMode==="evaluation")){await beginPitchCapture(s.userId,s.id,s.rowVersion,key);console.info("BALDBOSS_PITCH_CAPTURE_STARTED",JSON.stringify({sessionId:s.id}));return;}
+   if(needsPitchCapture(proposal.success,!!context.extensionDecision,s.budgetPool==="public"||(s.configSnapshot as {supervisedMode?:unknown}).supervisedMode==="evaluation")){await beginPitchCapture(s.userId,s.id,s.rowVersion,key,extension?"extension_decision_timeout":"protected_deadline",extension?.id);return;}
    const observed=await getNapsterReadClient().getSession(s.providerConnectionId);
    if(observed.status!=="started"||observed.tags?.baldbossSession!==s.id||!observed.startedAt)throw Error("Pitch history binding unresolved");
    if(!proposal.success)throw Error("Proposal unavailable");await freezePitch(s.userId,s.id,s.rowVersion,key,proposal.data);

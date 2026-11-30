@@ -1,7 +1,7 @@
 import {finalizedAssessmentCanAdvance} from "./assessment-transition";
 import {captureNotBefore,continuationMs} from "./turn-taking";
 import {publicReleaseReady,isLiveNapster} from "./public-execution";
-import {pinnedSpeechGrace,protectedSpeechDeadline,pinnedChallengeReserve} from "./duration-policy";
+import {pitchCaptureAllowance,extensionTiming,pitchTailSeconds,pinnedSpeechGrace,protectedSpeechDeadline,pinnedChallengeReserve} from "./duration-policy";
 import "server-only";
 import {and,eq,asc,desc,sql} from "drizzle-orm";
 import {z} from "zod";
@@ -13,6 +13,9 @@ import {readEndingState,conclusionState,nextDecision,challengeAvailable,spentCha
 import {stageOptionalActionAllowed} from "@/config/stage-plan";
 import {runtimeStageActions} from "./runtime-actions";
 import {planExtensionDecision,decisionWindow,type ExtensionDecision,type WarningObservation} from "./compact-policy";
+import {pitchCaptureAuthorized,pitchWarningAt,type PitchCaptureSource,type ExtensionRejection} from "./pitch-boundary";
+import {contextChecklist} from "./context-checklist";
+import {hasProposalContent,isPitchRecoveryTurn} from "./pitch-recovery";
 import type {VoiceDraftDecision} from "./voice-draft-policy";
 import {schedulerLedger} from "@/integrations/scheduler/accounting";
 import {activeLimit} from "./meeting-clock";
@@ -23,7 +26,7 @@ import {normalizeResearch} from "@/integrations/napster/contracts";
 import {researchCheckpoint,finalizeResearchCheckpoint} from "./research-checkpoint";
 type Db=Parameters<Parameters<typeof withDatabase>[0]>[0];type Tx=Parameters<Parameters<Db["transaction"]>[0]>[0];type Session=typeof sessions.$inferSelect;
 const keySchema=z.string().min(1).max(128);
-const policySchema=z.object({pitchSeconds:z.number().int().positive(),improvementSeconds:z.number().int().positive(),verdictSeconds:z.number().int().positive(),assessmentHardTimeoutSeconds:z.number().int().positive(),pitchExtensionSeconds:z.number().int().positive(),pitchMaxExtensions:z.number().int().min(0).max(3),pitchWarningSeconds:z.number().int().positive().default(10)});
+const policySchema=z.object({pitchSeconds:z.number().int().positive(),improvementSeconds:z.number().int().positive(),verdictSeconds:z.number().int().positive(),assessmentHardTimeoutSeconds:z.number().int().positive(),pitchExtensionSeconds:z.number().int().positive(),pitchMaxExtensions:z.number().int().min(0).max(3),pitchWarningSeconds:z.number().int().positive().default(10),assessmentTargetSeconds:z.number().int().positive().default(15),optionalTimeStrategy:z.enum(["flexible","protected_extension_challenge"]).optional(),pitchCaptureSeconds:z.number().int().min(15).max(60).optional(),extensionOfferSeconds:z.number().int().min(10).max(30).optional(),extensionDecisionSeconds:z.number().int().min(10).max(30).optional(),endingPolicy:z.custom<import("./duration-policy").Policy["endingPolicy"]>().optional()});
 function snapshot(s:Session){return z.object({rubric:runtimeRubricSchema,meetingPolicy:policySchema,reservationPolicy:z.object({finalizationReserveSeconds:z.number().int().positive()}),providerMode:z.enum(["isolated-test","napster"])}).parse(s.configSnapshot);}
 async function locked(tx:Tx,owner:string,id:string,version:number,key:string){
  keySchema.parse(key);z.uuid().parse(owner);z.uuid().parse(id);
@@ -59,11 +62,11 @@ export async function activateIsolatedFixture(owner:string,id:string){
 }
 export async function freezePitch(owner:string,id:string,version:number,key:string,proposal:unknown,watchdogFallback=false,recovery?:{source:string;privateCapture:boolean;turnCount:number}){
  const content=proposalSchema.parse(proposal);
- const result=await withDatabase(db=>db.transaction(async tx=>{const s=await locked(tx,owner,id,version,key);if(isSmoke(s.configSnapshot))throw Error("Smoke test does not start evaluation");const capture=s.currentStage==="pitch"&&s.processingState==="initial_assessment"&&(s.contextState as {pitchCapturePending?:boolean}).pitchCapturePending===true;if(!capture)idle(s,"pitch");else if(!s.processingDeadlineAt||s.processingDeadlineAt<=new Date()||!watchdogFallback&&Date.parse((s.contextState as {pitchCaptureDeadlineAt?:string}).pitchCaptureDeadlineAt??s.processingDeadlineAt.toISOString())<=Date.now())throw Error("Proposal capture expired");
+ const result=await withDatabase(db=>db.transaction(async tx=>{const s=await locked(tx,owner,id,version,key);if(isSmoke(s.configSnapshot))throw Error("Smoke test does not start evaluation");const capture=s.currentStage==="pitch"&&s.processingState==="initial_assessment"&&(s.contextState as {pitchCapturePending?:boolean}).pitchCapturePending===true;if(isLiveNapster(s)&&!hasProposalContent(content))throw Error("Substantive proposal unavailable");if(!capture){idle(s,"pitch");if((s.contextState as {extensionDecision?:unknown}).extensionDecision)throw Error("Time decision pending");}else if(!s.processingDeadlineAt||s.processingDeadlineAt<=new Date()||!watchdogFallback&&Date.parse((s.contextState as {pitchCaptureDeadlineAt?:string}).pitchCaptureDeadlineAt??s.processingDeadlineAt.toISOString())<=Date.now())throw Error("Proposal capture expired");
  if(capture&&!watchdogFallback&&Date.parse((s.contextState as {pitchCaptureNotBeforeAt?:string}).pitchCaptureNotBeforeAt??"")>Date.now())throw Error("Pitch capture continuation window not ready");
  const evidence=await tx.select({id:researchFindings.id}).from(researchFindings).where(eq(researchFindings.sessionId,id));
  await tx.insert(proposalRevisions).values({sessionId:id,revisionNo:0,kind:"original",content,summary:content.summary,frozenAt:new Date(),timelineCutoff:s.nextTimelineSequence-1n});
- return event(tx,s,key,capture?"proposal_frozen":"processing_started",{processingState:"initial_assessment",processingDeadlineAt:capture?s.processingDeadlineAt:deadline(s,snapshot(s).meetingPolicy.assessmentHardTimeoutSeconds),contextState:{...s.contextState as object,pitchCapturePending:false,extensionDecision:null,...(recovery?{pitchRecovery:{source:recovery.source,privateCapture:recovery.privateCapture,turnCount:recovery.turnCount}}:{}),researchCheckpoint:finalizeResearchCheckpoint(researchCheckpoint((s.contextState as {researchCheckpoint?:unknown}).researchCheckpoint,!!(s.configSnapshot as {boss?:{research?:{enabled?:boolean}}}).boss?.research?.enabled),evidence.length),assessmentEvidenceIds:evidence.map(e=>e.id)}},{source:recovery?.source??(capture?"captured_proposal":"confirmed_or_deadline_candidate")});
+ return event(tx,s,key,capture?"proposal_frozen":"processing_started",{processingState:"initial_assessment",processingDeadlineAt:capture?s.processingDeadlineAt:deadline(s,snapshot(s).meetingPolicy.assessmentHardTimeoutSeconds),contextState:{...s.contextState as object,pitchCapturePending:false,extensionDecision:null,...(recovery?{pitchRecovery:{source:recovery.source,privateCapture:recovery.privateCapture,turnCount:recovery.turnCount}}:{}),researchCheckpoint:finalizeResearchCheckpoint(researchCheckpoint((s.contextState as {researchCheckpoint?:unknown}).researchCheckpoint,!!(s.configSnapshot as {boss?:{research?:{enabled?:boolean}}}).boss?.research?.enabled),evidence.length),assessmentEvidenceIds:evidence.map(e=>e.id)}},{source:recovery?.source??(capture?"captured_proposal":"manual_proposal_submission")});
  }));
  return protectStage(result,owner);
 }
@@ -167,10 +170,33 @@ export async function updateContext(owner:string,id:string,version:number,key:st
  const checkpoint=researchCheckpoint((s.contextState as {researchCheckpoint?:unknown}).researchCheckpoint);const researchUpdate=contextStatus==="researching"?{researchCheckpoint:{...checkpoint,state:"requested",query:valid.slice(0,500),criterionIds:[fieldKey.split(":")[0]],updatedAt:new Date().toISOString()}}:{};return event(tx,s,key,"context_updated",{contextState:{...context,...researchUpdate,collected,contextStatuses:{...context.contextStatuses,[fieldKey]:{state:contextStatus,note:valid}}}},{fieldKey,state:contextStatus});
  }));
 }
-// User-only extension inside an already reserved absolute deadline. No extra spend authorization.
+// One server-owned boundary decision; a reservation is not user consent or spoken delivery.
+function pitchFacts(s:Session){const c=s.contextState as {pitchCandidate?:unknown;pitchObservations?:{text:string}[]};const candidate=proposalSchema.safeParse(c.pitchCandidate);return !!(candidate.success&&hasProposalContent(candidate.data)||s.initialBrief&&isPitchRecoveryTurn(s.initialBrief)||c.pitchObservations?.some(x=>isPitchRecoveryTurn(x.text))||contextChecklist(snapshot(s).rubric,s.contextState).some(x=>x.state==="collected"&&!!x.note&&isPitchRecoveryTurn(x.note)));}
 export async function offerPitchExtension(owner:string,id:string,version:number,key:string){
- const result=await withDatabase(db=>db.transaction(async tx=>{const s=await locked(tx,owner,id,version,key);idle(s,"pitch");withinStage(s);if(isSmoke(s.configSnapshot)||!stageOptionalActionAllowed(s.configSnapshot,s.currentStage,s.processingState,"request_stage_extension"))throw Error("Extension unavailable");const p=snapshot(s),ctx=s.contextState as {live?:{generation?:string};extensionDecision?:ExtensionDecision};if(ctx.extensionDecision&&Date.parse(ctx.extensionDecision.decisionDeadline)>Date.now())return s;if(p.providerMode==="napster"){if(!ctx.live?.generation)throw Error("Missing generation");const [g]=await tx.select().from(appConfig).where(eq(appConfig.id,"global"));const [u]=await tx.select().from(users).where(eq(users.id,owner));if(!u||(s.budgetPool==="public"?!publicReleaseReady(g):!supervisedAccess(g?.usagePolicy,u.clerkUserId,s.bossId,process.env.BALDBOSS_TEST_CLERK_IDS)||!supervisedSnapshotAllowed(s.configSnapshot,g?.usagePolicy,u.clerkUserId,s.bossId,process.env.BALDBOSS_TEST_CLERK_IDS)))throw Error("Provider deadline extension not authorized");}
- const plan=planExtensionDecision({now:Date.now(),stageDeadline:s.stageDeadlineAt!.getTime(),activeDeadline:activeLimit(s).getTime(),extensions:s.pitchExtensions,maxExtensions:p.meetingPolicy.pitchMaxExtensions,extensionSeconds:p.meetingPolicy.pitchExtensionSeconds,warningSeconds:p.meetingPolicy.pitchWarningSeconds,reserveSeconds:p.providerMode==="napster"?p.reservationPolicy.finalizationReserveSeconds+p.meetingPolicy.improvementSeconds+p.meetingPolicy.verdictSeconds+2*p.meetingPolicy.assessmentHardTimeoutSeconds+(endingPolicy(s.configSnapshot)?.decisionSeconds??0)+2*pinnedSpeechGrace(s.configSnapshot)+pinnedChallengeReserve(s.configSnapshot):p.reservationPolicy.finalizationReserveSeconds+20+Math.min(p.meetingPolicy.assessmentHardTimeoutSeconds,15)*2});if(!plan)throw Error("Extension unavailable");const decision:ExtensionDecision={id:key,generation:ctx.live?.generation??"fixture",originalDeadline:s.stageDeadlineAt!.toISOString(),decisionDeadline:new Date(plan.decisionDeadline).toISOString(),nextDeadline:new Date(plan.nextDeadline).toISOString(),extensionSeconds:p.meetingPolicy.pitchExtensionSeconds,state:"reserved",warningDeadline:new Date(plan.warningDeadline).toISOString()};return event(tx,s,key,"pitch_extension_offered",{stageDeadlineAt:new Date(plan.decisionDeadline),contextState:{...s.contextState as object,extensionDecision:decision}},{decisionId:decision.id});}));return protectStage(result,owner);
+ const result=await withDatabase(db=>db.transaction(async tx=>{const s=await locked(tx,owner,id,version,key);idle(s,"pitch");withinStage(s);
+ const p=snapshot(s),ctx=s.contextState as {live?:{generation?:string};extensionDecision?:ExtensionDecision;stageTargetAt?:string;pitchBoundaryChecked?:string};
+ if(ctx.extensionDecision)return s;
+ const target=Date.parse(ctx.stageTargetAt??"")||s.stageDeadlineAt!.getTime(),now=Date.now();
+ if(now<pitchWarningAt(target,s.stageDeadlineAt!.getTime(),p.meetingPolicy.pitchWarningSeconds)-1500)throw Error("Pitch warning window not ready");
+ if(ctx.stageTargetAt&&ctx.pitchBoundaryChecked===ctx.stageTargetAt)return s;
+ const missing=contextChecklist(p.rubric,s.contextState).filter(x=>x.essential&&x.state!=="collected"&&x.state!=="not_applicable").map(x=>x.label).slice(0,20);
+ const deny=(reason:ExtensionRejection)=>event(tx,s,key,"pitch_boundary_checked",{contextState:{...s.contextState as object,pitchBoundaryChecked:ctx.stageTargetAt??new Date(target).toISOString(),pitchBoundaryReason:reason}},{reason});
+ if(isSmoke(s.configSnapshot)||!stageOptionalActionAllowed(s.configSnapshot,s.currentStage,s.processingState,"request_stage_extension"))return deny("extension_not_configured");
+ if(pitchFacts(s)&&missing.length===0)return deny("context_complete");
+ if(s.pitchExtensions>=p.meetingPolicy.pitchMaxExtensions)return deny("extension_limit_reached");
+ if(p.providerMode==="napster"){
+ if(!ctx.live?.generation)throw Error("Missing generation");const [g]=await tx.select().from(appConfig).where(eq(appConfig.id,"global"));const [u]=await tx.select().from(users).where(eq(users.id,owner));
+ if(!u||(s.budgetPool==="public"?!publicReleaseReady(g):!supervisedAccess(g?.usagePolicy,u.clerkUserId,s.bossId,process.env.BALDBOSS_TEST_CLERK_IDS)||!supervisedSnapshotAllowed(s.configSnapshot,g?.usagePolicy,u.clerkUserId,s.bossId,process.env.BALDBOSS_TEST_CLERK_IDS)))return deny("invalid_stage_or_stale_decision");
+ if(u.reservedSeconds<s.reservedSeconds)return deny("insufficient_account_allowance");
+ if(!g||(s.budgetPool==="reserve"?g.reserveReservedMicrousd:g.publicReservedMicrousd)<s.reservedCostMicrousd)return deny("financial_reservation_unavailable");
+ const allocation=schedulerLedger(g.usagePolicy).allocations[s.id];if(!allocation||allocation.closed||allocation.unused<20)return deny("scheduler_capacity_unavailable");
+ }
+ const timing=extensionTiming(p.meetingPolicy),reserve=p.providerMode==="napster"?pitchTailSeconds(p.meetingPolicy,p.reservationPolicy.finalizationReserveSeconds,pinnedSpeechGrace(s.configSnapshot),pinnedChallengeReserve(s.configSnapshot)):p.reservationPolicy.finalizationReserveSeconds+20+Math.min(p.meetingPolicy.assessmentHardTimeoutSeconds,15)*2;
+ const plan=planExtensionDecision({now,stageTarget:target,stageDeadline:s.stageDeadlineAt!.getTime(),activeDeadline:activeLimit(s).getTime(),extensions:s.pitchExtensions,maxExtensions:p.meetingPolicy.pitchMaxExtensions,extensionSeconds:p.meetingPolicy.pitchExtensionSeconds,warningSeconds:p.meetingPolicy.pitchWarningSeconds,reserveSeconds:reserve,...timing});
+ if(!plan)return deny("insufficient_protected_time");
+ const decision:ExtensionDecision={id:key,generation:ctx.live?.generation??"fixture",originalDeadline:s.stageDeadlineAt!.toISOString(),decisionDeadline:new Date(plan.decisionDeadline).toISOString(),nextDeadline:new Date(plan.nextDeadline).toISOString(),extensionSeconds:p.meetingPolicy.pitchExtensionSeconds,state:"reserved",warningDeadline:new Date(plan.warningDeadline).toISOString(),decisionSeconds:p.meetingPolicy.optionalTimeStrategy?timing.decisionSeconds:undefined,missingContext:missing};
+ return event(tx,s,key,"pitch_extension_offered",{stageDeadlineAt:new Date(plan.decisionDeadline),contextState:{...s.contextState as object,extensionDecision:decision,pitchBoundaryChecked:ctx.stageTargetAt??new Date(target).toISOString(),pitchBoundaryReason:null}},{decisionId:decision.id,missingContextCount:missing.length});
+ }));return protectStage(result,owner);
 }
 export async function acknowledgePitchWarning(owner:string,id:string,version:number,key:string,decisionId:string,observation:WarningObservation){
  const result=await withDatabase(db=>db.transaction(async tx=>{const s=await locked(tx,owner,id,version,key);idle(s,"pitch");withinStage(s);const ctx=s.contextState as {extensionDecision?:ExtensionDecision;live?:{generation?:string}};const d=ctx.extensionDecision;if(!d||d.id!==decisionId||d.generation!==(ctx.live?.generation??"fixture"))throw Error("Stale warning");if(d.state==="awaiting")return s;const ready=decisionWindow(Date.now(),d,observation);if(!ready)throw Error("Decision window unavailable");return event(tx,s,key,"pitch_extension_decision_ready",{stageDeadlineAt:new Date(ready.decisionDeadline),contextState:{...s.contextState as object,extensionDecision:ready}},{decisionId,observation});}));return protectStage(result,owner);
@@ -180,11 +206,11 @@ export async function extendPitch(owner:string,id:string,version:number,key:stri
  if(!stageOptionalActionAllowed(s.configSnapshot,s.currentStage,s.processingState,"request_stage_extension")||s.pitchExtensions>=p.meetingPolicy.pitchMaxExtensions||!s.stageDeadlineAt)throw Error("Extension limit");
  const ctx=s.contextState as {extensionDecision?:ExtensionDecision;live?:{generation?:string}};const decision=ctx.extensionDecision;if(p.providerMode==="napster"&&(!decision||decision.id!==decisionId||decision.generation!==ctx.live?.generation||decision.state!=="awaiting"||Date.parse(decision.decisionDeadline)<=Date.now()))throw Error("Explicit current extension decision required");
  const next=decision?new Date(Math.min(Date.parse(decision.nextDeadline),Date.now()+decision.extensionSeconds*1000)):new Date(s.stageDeadlineAt.getTime()+p.meetingPolicy.pitchExtensionSeconds*1000);
- if(next.getTime()+(p.reservationPolicy.finalizationReserveSeconds+(p.providerMode==="napster"?p.meetingPolicy.improvementSeconds+p.meetingPolicy.verdictSeconds+2*p.meetingPolicy.assessmentHardTimeoutSeconds+(endingPolicy(s.configSnapshot)?.decisionSeconds??0)+2*pinnedSpeechGrace(s.configSnapshot)+pinnedChallengeReserve(s.configSnapshot):0))*1000>activeLimit(s).getTime())throw Error("Insufficient finalization reserve");
+ if(next.getTime()+(p.reservationPolicy.finalizationReserveSeconds+(p.providerMode==="napster"?pitchTailSeconds(p.meetingPolicy,0,pinnedSpeechGrace(s.configSnapshot),pinnedChallengeReserve(s.configSnapshot)):0))*1000>activeLimit(s).getTime())throw Error("Insufficient finalization reserve");
  // Actual provider lifetime extension is unavailable until verified. Fixture can test the arithmetic only.
  if(isSmoke(s.configSnapshot))throw Error("Smoke test cannot extend");
  if(p.providerMode!=="isolated-test"){const [g]=await tx.select().from(appConfig).where(eq(appConfig.id,"global"));const [u]=await tx.select().from(users).where(eq(users.id,owner));if(!u||(s.budgetPool==="public"?!publicReleaseReady(g):!supervisedAccess(g?.usagePolicy,u.clerkUserId,s.bossId,process.env.BALDBOSS_TEST_CLERK_IDS)||!supervisedSnapshotAllowed(s.configSnapshot,g?.usagePolicy,u.clerkUserId,s.bossId,process.env.BALDBOSS_TEST_CLERK_IDS)))throw Error("Provider deadline extension not authorized");}
- return event(tx,s,key,"pitch_extended",{stageDeadlineAt:next,pitchExtensions:s.pitchExtensions+1,contextState:{...s.contextState as object,extensionDecision:null,stageTargetAt:next.toISOString()}});
+ return event(tx,s,key,"pitch_extended",{stageDeadlineAt:next,pitchExtensions:s.pitchExtensions+1,contextState:{...s.contextState as object,extensionDecision:null,pitchBoundaryChecked:null,pitchBoundaryReason:null,stageTargetAt:next.toISOString()}});
  }));
  return protectStage(result,owner);
 }
@@ -192,18 +218,21 @@ export async function extendPitch(owner:string,id:string,version:number,key:stri
  // A provider-generated proposal draft is a candidate, not an official snapshot or user confirmation.
  export async function storePitchCandidate(owner:string,id:string,version:number,key:string,input:unknown){
   const candidate=proposalSchema.parse(input);
-  return withDatabase(db=>db.transaction(async tx=>{const s=await locked(tx,owner,id,version,key);idle(s,"pitch");withinStage(s);if(snapshot(s).providerMode==="napster"&&!runtimeStageActions(s.configSnapshot,s.currentStage,s.processingState,s.contextState).includes("request_stage_transition"))throw Error("Time decision pending");
+  return withDatabase(db=>db.transaction(async tx=>{const s=await locked(tx,owner,id,version,key);idle(s,"pitch");withinStage(s);if(isLiveNapster(s)&&!hasProposalContent(candidate))throw Error("Substantive proposal unavailable");if(snapshot(s).providerMode==="napster"&&!runtimeStageActions(s.configSnapshot,s.currentStage,s.processingState,s.contextState).includes("request_stage_transition"))throw Error("Time decision pending");
    return event(tx,s,key,"proposal_candidate_received",{contextState:{...s.contextState as object,pitchCandidate:candidate,researchCheckpoint:researchCheckpoint((s.contextState as {researchCheckpoint?:unknown}).researchCheckpoint,!!(s.configSnapshot as {boss?:{research?:{enabled?:boolean}}}).boss?.research?.enabled)}},{candidateSource:"provider_summary"});
   }));
  }
 
-// At the Pitch boundary, missing structured context is not a reason to close. Capture and assessment share ONE existing hard timeout.
-export async function beginPitchCapture(owner:string,id:string,version:number,key:string){
+// Capture and assessment have separate bounded allowances on new pinned policies.
+export async function beginPitchCapture(owner:string,id:string,version:number,key:string,source:PitchCaptureSource="manual_done_pitching",decisionId?:string){
  const result=await withDatabase(db=>db.transaction(async tx=>{const s=await locked(tx,owner,id,version,key);idle(s,"pitch");if(isSmoke(s.configSnapshot))throw Error("Smoke test does not start evaluation");
- const until=deadline(s,snapshot(s).meetingPolicy.assessmentHardTimeoutSeconds,true);
- if(until.getTime()-Date.now()<3000)throw Error("No safe assessment reserve");
- return event(tx,s,key,"processing_started",{processingState:"initial_assessment",processingDeadlineAt:until,contextState:{...s.contextState as object,pitchCapturePending:true,extensionDecision:null,pitchCaptureDeadlineAt:new Date(Math.max(Date.now()+1000,until.getTime()-Math.min(10000,Math.floor((until.getTime()-Date.now())/2)))).toISOString(),pitchCaptureBoundaryAt:new Date(Math.min(Date.now(),s.stageDeadlineAt?.getTime()??Date.now())).toISOString(),...(isLiveNapster(s)&&continuationMs((s.configSnapshot as {boss?:{research?:{providerTurnDetection?:unknown}}}).boss?.research?.providerTurnDetection)>1000?{pitchCaptureNotBeforeAt:new Date(captureNotBefore(Date.now(),until.getTime())).toISOString()}: {})}},{source:"pitch_capture"});
- }));return protectStage(result,owner);
+ const now=Date.now(),p=snapshot(s),ctx=s.contextState as {stageTargetAt?:string;extensionDecision?:ExtensionDecision;pitchBoundaryChecked?:string};const hard=s.stageDeadlineAt?.getTime()??NaN,target=Date.parse(ctx.stageTargetAt??"");
+ if(isLiveNapster(s)&&!pitchCaptureAuthorized({source,now,target,hard,decision:ctx.extensionDecision,decisionId,hasFacts:pitchFacts(s),boundaryChecked:!!ctx.stageTargetAt&&ctx.pitchBoundaryChecked===ctx.stageTargetAt}))throw Error("Pitch completion is unavailable at this boundary");
+ const extra=pitchCaptureAllowance(p.meetingPolicy),until=deadline(s,p.meetingPolicy.assessmentHardTimeoutSeconds+extra,true);
+ const captureAt=extra?Math.min(now+extra*1000,until.getTime()-p.meetingPolicy.assessmentHardTimeoutSeconds*1000):Math.max(now+1000,until.getTime()-Math.min(10000,Math.floor((until.getTime()-now)/2)));
+ if(captureAt-now<1000||until.getTime()-now<3000)throw Error("No safe assessment reserve");
+ return event(tx,s,key,"processing_started",{processingState:"initial_assessment",processingDeadlineAt:until,contextState:{...s.contextState as object,pitchCapturePending:true,extensionDecision:null,pitchCaptureDeadlineAt:new Date(captureAt).toISOString(),pitchCaptureBoundaryAt:new Date(Math.min(now,hard||now)).toISOString(),...(isLiveNapster(s)&&continuationMs((s.configSnapshot as {boss?:{research?:{providerTurnDetection?:unknown}}}).boss?.research?.providerTurnDetection)>1000?{pitchCaptureNotBeforeAt:new Date(captureNotBefore(now,until.getTime())).toISOString()}: {})}},{source,decisionId:decisionId??null,targetAt:ctx.stageTargetAt??null,hardDeadlineAt:s.stageDeadlineAt?.toISOString()??null});
+ }));console.info("BALDBOSS_PITCH_CAPTURE_STARTED",JSON.stringify({sessionId:id,source,decisionId:decisionId??null}));return protectStage(result,owner);
 }
 
 function endingCap(s:Session){return activeLimit(s).getTime()-snapshot(s).reservationPolicy.finalizationReserveSeconds*1000;}
