@@ -1,4 +1,4 @@
-import {isLiveNapster} from "@/modules/sessions/public-execution";
+import {isLiveNapster,STAGING_PUBLIC_RELEASE_REVISION,publicReservation} from "@/modules/sessions/public-execution";
 import {assertDurationCompatible} from "@/modules/sessions/duration-policy";
 import {activeReservation} from "@/modules/sessions/controlled-policy";
 import {loadAssignedRubric} from "@/modules/bosses/assigned-rubric.server";
@@ -48,6 +48,17 @@ export async function saveGlobalSettings(actor:string,input:unknown){const value
  return withDatabase(db=>db.transaction(async tx=>{const g=await admin(tx,actor);if(g.liveEnabled||(g.usagePolicy as {controlledTestEnabled?:boolean}).controlledTestEnabled)throw Error("Disable admissions before editing policies");const all=await tx.select({override:bosses.meetingPolicyOverride}).from(bosses).where(inArray(bosses.status,["draft","published"]));for(const b of all)resolveMeetingPolicy(value.meeting,b.override);
  await tx.update(appConfig).set({meetingPolicy:value.meeting,usagePolicy:{...g.usagePolicy as object,...value.usage},revision:g.revision+1,updatedAt:new Date()}).where(eq(appConfig.id,"global"));await log(tx,actor,"update-policies","settings","global",{revision:g.revision+1});}));
 }
+export async function enableStagingPublicAdmission(actor:string){
+ await assertStagingRequest();if(!controlledInfrastructureReady())throw Error("Infrastructure unavailable");
+ return withDatabase(db=>db.transaction(async tx=>{const g=await admin(tx,actor);
+ if(!stagingHandoffVerified(g.usagePolicy)||g.publicBudgetMicrousd>120000000n||g.publicBudgetMicrousd<=g.publicChargedMicrousd||g.publicReservedMicrousd!==0n||g.reserveReservedMicrousd!==0n)throw Error("Public allocation unavailable");
+ const [unresolved]=await tx.select({id:sessions.id}).from(sessions).where(sql`${sessions.reconciledAt} IS NULL`).limit(1);if(unresolved)throw Error("Unresolved session");
+ if(!schedulerActivationAvailable(schedulerLedger(g.usagePolicy),schedulerCeiling(),Math.floor(Date.now()/1000),88))throw Error("Scheduler capacity unavailable");
+ const published=await tx.select().from(bosses).where(eq(bosses.status,"published"));if(!published.length)throw Error("No published Boss");
+ for(const b of published){if(!b.rubricVersionId||!b.avatarRef||(b.researchConfig as {syncStatus?:string;verifiedMapping?:boolean}).syncStatus!=="matched"||(b.researchConfig as {verifiedMapping?:boolean}).verifiedMapping!==true)throw Error("Unverified published Boss");const assigned=await loadAssignedRubric(tx,b.rubricVersionId);const snapshot=buildBossSnapshot(b,assigned.rubric,g.meetingPolicy);assertDurationCompatible(snapshot.meetingPolicy,publicReservation(snapshot.meetingPolicy));const provider=await getNapsterReadClient().getAgent(b.napsterAgentId);if(inspectAgent({...b,researchConfig:{enabled:(b.researchConfig as {enabled?:boolean}).enabled===true}},provider).researchConfig.syncStatus!=="matched")throw Error("Provider mismatch");await prepareStagingRouting(b.napsterAgentId);}
+ await tx.update(appConfig).set({liveEnabled:true,usagePolicy:{...g.usagePolicy as object,controlledTestEnabled:false,publicExecution:{approved:true,revision:STAGING_PUBLIC_RELEASE_REVISION}},revision:g.revision+1,updatedAt:new Date()}).where(eq(appConfig.id,"global"));
+ await log(tx,actor,"enable-staging-public-admission","settings","global",{revision:STAGING_PUBLIC_RELEASE_REVISION,origin:STAGING_ORIGIN,publishedBosses:published.length,providerHardBoundVerified:false,maxConcurrent:1});
+ }));}
 export async function enableControlledAdmission(actor:string,input:unknown){
  await assertStagingRequest();const deployment=stagingDeployment();if(!deployment||!controlledInfrastructureReady())throw new ActivationError("INFRASTRUCTURE_UNAVAILABLE");
  const value=z.object({mode:z.enum(["smoke","evaluation"]),bossId:z.uuid(),clerkId:z.string().min(1).max(200),acceptSmoke:z.boolean(),authorizeFullEvaluation:z.boolean().optional()}).strict().parse(input);

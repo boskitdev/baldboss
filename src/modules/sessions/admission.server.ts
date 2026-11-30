@@ -27,9 +27,10 @@ async function reserve(ownerId:string,input:unknown,policy:ReservationPolicy|nul
 
  const [previous]=await tx.select().from(sessions).where(and(eq(sessions.userId,ownerId),eq(sessions.admissionKey,v.admissionKey))).for("update");
  if(previous){if(previous.bossId!==v.bossId||previous.initialBrief!==(v.brief??null))throw Error("Idempotency conflict");return previous;}
- if(controlled){const [unsettled]=await tx.select({id:sessions.id}).from(sessions).where(and(eq(sessions.budgetPool,"reserve"),sql`${sessions.reconciledAt} IS NULL`)).limit(1);if(unsettled)throw Error("Previous controlled session unresolved");}
+ if(live){const [unsettled]=await tx.select({id:sessions.id}).from(sessions).where(and(inArray(sessions.budgetPool,["public","reserve"]),sql`${sessions.reconciledAt} IS NULL`)).limit(1);if(unsettled)throw Error("Previous live session unresolved");}
  const [active]=await tx.select({id:sessions.id}).from(sessions).where(and(eq(sessions.userId,ownerId),inArray(sessions.status,[...unfinishedStatuses]))).limit(1);if(active)throw Error("Unfinished session exists");
  const [b]=await tx.select().from(bosses).where(and(eq(bosses.id,v.bossId),controlled?inArray(bosses.status,["draft","published"]):eq(bosses.status,"published"))).for("share");if(!b||!b.rubricVersionId)throw Error("Published Boss required");
+ if(publicLive&&g.publicBudgetMicrousd>120000000n)throw Error("Public budget exceeds approved allocation");
  if(publicLive&&(b.researchConfig as {syncStatus?:string;verifiedMapping?:boolean}).syncStatus!=="matched")throw Error("Provider configuration not verified");
  if(publicLive&&((b.researchConfig as {verifiedMapping?:boolean}).verifiedMapping!==true||!b.avatarRef))throw Error("Provider mapping not verified");
  if(controlled&&(g.usagePolicy as {supervisedRoster?:unknown}).supervisedRoster!==undefined&&(b.status!=="published"||(b.researchConfig as {verifiedMapping?:boolean}).verifiedMapping!==true||!b.avatarRef))throw Error("Published verified Boss required");

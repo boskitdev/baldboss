@@ -9,14 +9,15 @@ import {inspectAgent} from "../src/modules/bosses/configuration";
 import {z} from "zod";
 import {updateBossPresentation} from "../src/modules/admin/studio.server";
 async function run(){
+ const readOnly=process.argv.includes("--read-only-staging");
  const production=process.env.VERCEL_ENV==="production"&&process.env.VERCEL_GIT_REPO_OWNER==="boskitdev"&&process.env.VERCEL_GIT_REPO_SLUG==="baldboss"&&process.env.BALDBOSS_PREVIEW_ISOLATED!=="1"&&process.env.BALDBOSS_RUN_DB_TESTS!=="1"&&["ep-dawn-breeze-bbmk6a0n.c-15.us-east-1.aws.neon.tech","ep-dawn-breeze-bbmk6a0n-pooler.c-15.us-east-1.aws.neon.tech"].includes(new URL(process.env.DATABASE_URL??"https://invalid").hostname);
  if(!production&&stagingConfigurationIssue()!==null)throw Error("Exact staging or locked production only");
  const db=getDatabase(),api=getNapsterReadClient();const [g]=await db.select().from(appConfig).where(eq(appConfig.id,"global"));
- if(!g||g.liveEnabled||(g.usagePolicy as {controlledTestEnabled?:boolean}).controlledTestEnabled===true||g.reserveReservedMicrousd!==0n||g.publicReservedMicrousd!==0n||(production?(g.usagePolicy as {stagingHandoff?:{productionBudgetLocked?:boolean};publicExecution?:unknown}).stagingHandoff?.productionBudgetLocked!==true||(g.usagePolicy as {publicExecution?:unknown}).publicExecution!=null:!stagingHandoffVerified(g.usagePolicy)))throw Error("Catalog environment not locked and settled");
- await verifyClearProviderInventory(api.listSessions);
+ if(!g||(!readOnly&&(g.liveEnabled||(g.usagePolicy as {controlledTestEnabled?:boolean}).controlledTestEnabled===true||g.reserveReservedMicrousd!==0n||g.publicReservedMicrousd!==0n))||(readOnly&&production)||(production?(g.usagePolicy as {stagingHandoff?:{productionBudgetLocked?:boolean};publicExecution?:unknown}).stagingHandoff?.productionBudgetLocked!==true||(g.usagePolicy as {publicExecution?:unknown}).publicExecution!=null:!stagingHandoffVerified(g.usagePolicy)))throw Error("Catalog environment not locked and settled");
+ if(!readOnly)await verifyClearProviderInventory(api.listSessions);
  // Apply only the owner-requested metadata correction on the exact untouched publication revision.
  const [original]=await db.select().from(bosses).where(eq(bosses.id,STAGING_BOSS));
- if(!production&&original?.configRevision===18&&original.status==="published"&&original.specialization==="Product evaluation"&&original.napsterAgentId===STAGING_AGENT){
+ if(!readOnly&&!production&&original?.configRevision===18&&original.status==="published"&&original.specialization==="Product evaluation"&&original.napsterAgentId===STAGING_AGENT){
   const allowed=(process.env.BALDBOSS_TEST_CLERK_IDS??"").split(",").map(v=>v.trim()),adminIds=(process.env.ADMIN_USER_IDS??"").split(",").map(v=>v.trim());
   const admins=await db.select().from(users).where(and(eq(users.role,"admin"),eq(users.status,"active")));const actor=admins.find(u=>allowed.includes(u.clerkUserId)&&adminIds.includes(u.clerkUserId));if(!actor)throw Error("Approved admin required");
   await updateBossPresentation(actor.id,original.id,18,"Product & Startup");
@@ -26,6 +27,7 @@ async function run(){
  const functions=await Promise.all(attachments.map(id=>api.getFunction(id)));
  const expected="https://baldboss-boskit.vercel.app/api/internal/provider-tool";
  console.log("BALDBOSS_RELEASE_CALLBACK_AUDIT "+JSON.stringify({production,total:functions.length,productionRouted:functions.filter(f=>f.url===expected).length,stagingRouted:functions.filter(f=>f.url===STAGING_ORIGIN+"/api/internal/provider-tool").length,explicit:functions.filter(f=>f.flow==="explicit").length,secretMatches:functions.filter(f=>f.headers?.["x-baldboss-tool-secret"]===process.env.BALDBOSS_TOOL_CALLBACK_SECRET).length,automationMatches:functions.filter(f=>f.headers?.["x-vercel-protection-bypass"]===process.env.BALDBOSS_CALLBACK_AUTOMATION_SECRET).length}));
+ if(readOnly&&functions.some(f=>f.url!==STAGING_ORIGIN+"/api/internal/provider-tool"||f.flow!=="explicit"||f.headers?.["x-baldboss-tool-secret"]!==process.env.BALDBOSS_TOOL_CALLBACK_SECRET||f.headers?.["x-vercel-protection-bypass"]!==process.env.BALDBOSS_CALLBACK_AUTOMATION_SECRET))throw Error("Staging callback routing mismatch");
  const catalog=[];await mkdir("public/portraits",{recursive:true});
  for(const {b} of list){
   const a=await api.getAgent(b.napsterAgentId),raw=await api.getAgentRaw(b.napsterAgentId) as {previewUrl?:string};
