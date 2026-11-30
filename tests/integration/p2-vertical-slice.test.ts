@@ -9,7 +9,7 @@ import {getDatabase} from "../../src/integrations/database/client.server";
 import {users,usageLedger,bosses,sessions,assessments,assessmentItems,evaluationReports,proposalRevisions,appConfig,reportShares,sessionMessages,sessionEvents} from "../../src/integrations/database/schema";
 import {saveCriterion,publishCriterion,saveRubric,publishRubric,saveBoss,changeBossStatus} from "../../src/modules/admin/studio.server";
 import {admitSession,reserveIsolatedFixture,settleIsolatedFixture} from "../../src/modules/sessions/admission.server";
-import {activateIsolatedFixture,freezePitch,beginPitchCapture,enterImprovement,proposeChange,resolveUserChange,freezeRevision,recordResearch,extendPitch,enterVerdict,markEnding,appendFinalTranscript,openVerdictDecision,acceptVerdictChallenge,startChallengeReassessment,finishChallengeRound,markVerdictFinish} from "../../src/modules/sessions/lifecycle.server";
+import {activateIsolatedFixture,freezePitch,beginPitchCapture,offerPitchExtension,acknowledgePitchWarning,enterImprovement,proposeChange,resolveUserChange,freezeRevision,recordResearch,extendPitch,enterVerdict,markEnding,appendFinalTranscript,openVerdictDecision,acceptVerdictChallenge,startChallengeReassessment,finishChallengeRound,markVerdictFinish} from "../../src/modules/sessions/lifecycle.server";
 import {executeBoundTool} from "../../src/modules/sessions/tools.server";
 import {persistAssessment} from "../../src/modules/evaluation/persistence.server";
 import {ownerReport,sharedReport,createReportShare,listReportShares,revokeReportShare} from "../../src/modules/reports/access.server";
@@ -174,10 +174,32 @@ it.skipIf(!isolated)("isolated real Neon studio -> reservation -> pitch -> asses
  expect((await db.select().from(usageLedger).where(eq(usageLedger.sessionId,watch.id))).filter(x=>x.entryType==="charge")).toHaveLength(1);
  // Valid partial zero-coverage is an adviser round, not a failed assessment.
  const zeroSession=await reserveIsolatedFixture(other.id,{bossId:alt.id,admissionKey:randomUUID()},policy);let z=await activateIsolatedFixture(other.id,zeroSession.id);z=await freezePitch(other.id,z.id,z.rowVersion,"zero-pitch",{summary:"An early proposal with unknown evidence",fields:{}});await expect(enterImprovement(other.id,z.id,z.rowVersion,"missing-initial")).rejects.toThrow("Finalized initial assessment required");const zr=runtimeRubricSchema.parse((z.configSnapshot as {rubric:unknown}).rubric);const zeroItems=zr.items.map(i=>({rubricItemId:i.id,status:"insufficient_evidence",score:null,rationale:"The proposal has no supporting evidence for this criterion.",evidenceIds:[]}));const firstZero=await persistAssessment(other.id,z.id,z.rowVersion,{phase:"initial",items:zeroItems});expect(firstZero).toMatchObject({status:"partial",coverageBps:0,score:null,verdict:null});z=await enterImprovement(other.id,z.id,z.rowVersion+1,"zero-improvement");expect(z.currentStage).toBe("improvement");z=await freezeRevision(other.id,z.id,z.rowVersion,"zero-revision");expect(await persistAssessment(other.id,z.id,z.rowVersion,{phase:"final",items:zeroItems})).toMatchObject({status:"partial",coverageBps:0,score:null,verdict:null});await markEnding(other.id,z.id,z.rowVersion+1,"zero-end");await settleIsolatedFixture(other.id,z.id,{seconds:0,cost:0n,closureConfirmed:true});
+ // Exercise the same configured boundary and decision services on the isolated database.
+ await saveBoss(admin.id,{...alternative,meetingPolicyOverride:{pitchSeconds:45,improvementSeconds:60,verdictSeconds:15,assessmentTargetSeconds:15,assessmentHardTimeoutSeconds:30,pitchExtensionSeconds:60,pitchMaxExtensions:3,pitchWarningSeconds:10,optionalTimeStrategy:"protected_extension_challenge",pitchCaptureSeconds:20,extensionOfferSeconds:12,extensionDecisionSeconds:15,endingPolicy:{...defaultEndingPolicy,protectOneChallenge:true}}},alt.id);
+ const heldPitch=await reserveIsolatedFixture(other.id,{bossId:alt.id,admissionKey:randomUUID(),brief:"I'm ready. I want to introduce my product."},{...policy,reserveSeconds:423});
+ let h=await activateIsolatedFixture(other.id,heldPitch.id);
+ const boundary=new Date(Date.now()+5000).toISOString();
+ [h]=await db.update(sessions).set({stageDeadlineAt:new Date(Date.now()+11000),contextState:{...h.contextState as object,stageTargetAt:boundary}}).where(eq(sessions.id,h.id)).returning();
+ await expect(beginPitchCapture(other.id,h.id,h.rowVersion,"early-manual","manual_done_pitching")).rejects.toThrow("Pitch completion is unavailable");
+ await expect(beginPitchCapture(other.id,h.id,h.rowVersion,"early-auto","configured_target_reached")).rejects.toThrow("Pitch completion is unavailable");
+ await expect(freezePitch(other.id,h.id,h.rowVersion,"readiness-only",{summary:"I'm ready. I want to introduce my product.",fields:{}})).rejects.toThrow("Substantive proposal unavailable");
+ h=await offerPitchExtension(other.id,h.id,h.rowVersion,"fixture-offer");expect(h.contextState).toMatchObject({extensionDecision:{id:"fixture-offer",state:"reserved",decisionSeconds:15}});
+ await expect(extendPitch(other.id,h.id,h.rowVersion,"unconfirmed-extension","fixture-offer")).rejects.toThrow("Explicit current extension decision required");
+ await expect(acknowledgePitchWarning(other.id,h.id,h.rowVersion,"early-fallback","fixture-offer","bounded_fallback")).rejects.toThrow("Decision window unavailable");
+ h=await acknowledgePitchWarning(other.id,h.id,h.rowVersion,"fixture-spoken","fixture-offer","adjacent_speech");expect(h.contextState).toMatchObject({extensionDecision:{state:"awaiting"}});
+ h=await extendPitch(other.id,h.id,h.rowVersion,"fixture-accept","fixture-offer");expect(h.pitchExtensions).toBe(1);expect(h.contextState).toMatchObject({extensionDecision:null});
+ [h]=await db.update(sessions).set({stageDeadlineAt:new Date(Date.now()+11000),contextState:{...h.contextState as object,stageTargetAt:new Date(Date.now()+5000).toISOString(),pitchObservations:[{text:"A subscription service for small retailers",receivedAt:Date.now()}]}}).where(eq(sessions.id,h.id)).returning();
+ h=await offerPitchExtension(other.id,h.id,h.rowVersion,"fixture-second-offer");h=await acknowledgePitchWarning(other.id,h.id,h.rowVersion,"fixture-second-spoken","fixture-second-offer","adjacent_speech");
+ h=await beginPitchCapture(other.id,h.id,h.rowVersion,"fixture-decline","extension_declined","fixture-second-offer");expect(h.processingState).toBe("initial_assessment");expect(h.contextState).toMatchObject({pitchCapturePending:true});
+ expect(h.processingDeadlineAt!.getTime()-Date.parse((h.contextState as {pitchCaptureDeadlineAt:string}).pitchCaptureDeadlineAt)).toBeGreaterThanOrEqual(30000);
+ h=await freezePitch(other.id,h.id,h.rowVersion,"fixture-facts",{summary:"A subscription service for small retailers",fields:{}});
+ expect(await persistAssessment(other.id,h.id,h.rowVersion,{phase:"initial",items:zeroItems})).toMatchObject({status:"partial",coverageBps:0});
+ h=await enterImprovement(other.id,h.id,h.rowVersion+1,"fixture-improvement");expect(h.currentStage).toBe("improvement");
+ await markEnding(other.id,h.id,h.rowVersion,"fixture-end");await settleIsolatedFixture(other.id,h.id,{seconds:0,cost:0n,closureConfirmed:true});
  await changeBossStatus(admin.id,b.id,"archive");expect(await loadPublishedBoss(b.id)).toBeNull();
  // Cleanup synthetic default only on the isolated database, never production.
  await db.update(bosses).set({isDefault:false,status:"archived",archivedAt:new Date()}).where(eq(bosses.id,alt.id));
  for(const u of [owner,other,admin])await db.update(users).set({status:"deleted",deletedAt:new Date()}).where(eq(users.id,u.id));
  const [g]=await db.select().from(appConfig).where(eq(appConfig.id,"global"));expect(g.liveEnabled).toBe(false);
  expect(await db.select().from(assessments).where(and(eq(assessments.sessionId,s.id),eq(assessments.status,"complete")))).toHaveLength(2);
-},90000);
+},120000);
