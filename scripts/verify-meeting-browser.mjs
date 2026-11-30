@@ -101,14 +101,22 @@ try{
  await page.waitForFunction(()=>window.__mockMeeting.responseTexts().some(t=>t.includes("OFFER MORE PITCH TIME")&&t.includes("ambiguous_unconfirmed")&&t.includes("authorizedAdditionalSeconds")),{timeout:12000});
  await page.evaluate(()=>{window.__mockMeeting.bossStart("offer","Would you like more time?");window.__mockMeeting.bossStop("offer",false);});
  await page.waitForSelector('[aria-label="Pitch time decision"]',{visible:true,timeout:12000});
- await page.evaluate(()=>{const b=[...document.querySelectorAll('[aria-label="Pitch time decision"] button')].find(b=>b.textContent.includes("Extend"));b.click();b.click();});
+ await page.evaluate(()=>{window.__mockMeeting.bossStart("late-offer","Previous native speech still playing");const b=[...document.querySelectorAll('[aria-label="Pitch time decision"] button')].find(b=>b.textContent.includes("Extend"));b.click();b.click();});
+ await new Promise(r=>setTimeout(r,900));if(await page.evaluate(()=>window.__mockMeeting.responseTexts().some(t=>t.includes("PITCH RESUMED"))))throw Error("Accepted extension interrupted old provider playback");
+ await page.evaluate(()=>window.__mockMeeting.bossStop("late-offer",false));
  await page.waitForFunction(()=>window.__mockMeeting.responseTexts().filter(t=>t.includes("PITCH RESUMED")).length===1,{timeout:12000});
- await page.evaluate(()=>{window.__mockMeeting.bossStart("resume","We can continue");window.__mockMeeting.bossStop("resume",false);});
+ await page.evaluate(()=>{window.__mockMeeting.bossStart("resume","We can continue");window.__mockMeeting.bossStop("resume",false);window.__setPitchTargetFixture(21500);});
+ await new Promise(r=>setTimeout(r,10500));if(await page.evaluate(()=>window.__mockMeeting.responseTexts().some(t=>t.includes("Conversational inactivity observed"))||window.__offerCalls()!==1))throw Error("Optional inactivity competed with the protected warning interval");
+ await page.evaluate(()=>window.__setPitchTargetFixture(60000));
  await page.waitForFunction(()=>window.__mockMeeting.responseTexts().filter(t=>t.includes("Conversational inactivity observed")).length===1,{timeout:18000});
- await page.evaluate(()=>{window.__mockMeeting.bossStart("inactive","What problem does the product solve?");window.__mockMeeting.bossStop("inactive",false);window.__stageFixture();});
+ await page.evaluate(()=>{window.__mockMeeting.bossStart("inactive","What problem does the product solve?");window.__stageFixture();});
+ await new Promise(r=>setTimeout(r,900));if(await page.evaluate(()=>window.__mockMeeting.responseTexts().some(t=>t.includes("IMPROVEMENT has begun"))))throw Error("Previous-stage speech interrupted by Improvement");
+ await page.evaluate(()=>window.__mockMeeting.bossStop("inactive",false));
+ await new Promise(r=>setTimeout(r,300));await page.evaluate(()=>window.__mockMeeting.bossStart("late-inactive","Continuation from the old native turn"));await new Promise(r=>setTimeout(r,900));if(await page.evaluate(()=>window.__mockMeeting.responseTexts().some(t=>t.includes("IMPROVEMENT has begun"))))throw Error("Transient playback gap released stage ownership");
+ await page.evaluate(()=>window.__mockMeeting.bossStop("late-inactive",false));
  await page.waitForFunction(()=>window.__mockMeeting.responseTexts().filter(t=>t.includes("IMPROVEMENT has begun")).length===1,{timeout:12000});
  const outcome=await page.evaluate(()=>({offers:window.__mockMeeting.responseTexts().filter(t=>t.includes("OFFER MORE PITCH TIME")).length,resumes:window.__mockMeeting.responseTexts().filter(t=>t.includes("PITCH RESUMED")).length,inactivity:window.__mockMeeting.responseTexts().filter(t=>t.includes("Conversational inactivity observed")).length,improvement:window.__mockMeeting.responseTexts().filter(t=>t.includes("IMPROVEMENT has begun")).length,requests:window.__offerCalls()}));
- if(outcome.offers!==1||outcome.resumes!==1||outcome.inactivity!==1||outcome.improvement!==1||outcome.requests!==1||errors.length)throw Error("Conversation operation regression "+JSON.stringify({outcome,errors}));console.log("BALDBOSS_CONVERSATION_BROWSER_VERIFIED "+JSON.stringify(outcome));await page.close();
+ if(outcome.offers!==1||outcome.resumes!==1||outcome.inactivity!==1||outcome.improvement!==1||outcome.requests!==1||errors.length)throw Error("Conversation operation regression "+JSON.stringify({outcome,errors}));console.log("BALDBOSS_CONVERSATION_BROWSER_VERIFIED "+JSON.stringify({...outcome,extensionWaitedForOldSpeech:true,protectedWarningBlockedInactivity:true,stageWaitedForLateSpeech:true,playbackGapDidNotRelease:true}));await page.close();
  }
  const studio=await build({entryPoints:["tests/browser/studio-fixture.tsx"],bundle:true,write:false,format:"iife",jsx:"automatic",define:{"process.env.NODE_ENV":'"production"'},plugins:[{name:"fixture-server-action",setup(b){b.onResolve({filter:/admin\/studio\/actions$/},()=>({path:"studio",namespace:"fixture-action"}));b.onLoad({filter:/.*/,namespace:"fixture-action"},()=>({contents:"export async function studioAction(previous,form){return form.get('operation')==='inspect-tools'?{tools:{bossId:form.get('id'),revision:4,checkedAt:'2026-11-28T00:00:00Z',attached:['get_session_state'],total:1,unreadable:0,unrecognized:0,nativeSearch:true}}:{success:'Fixture only: '+form.get('namespace')}}",loader:"js"}));}}]});
  for(const [width,height] of [[1280,800],[390,844]]){
