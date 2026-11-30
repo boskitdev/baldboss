@@ -5,6 +5,8 @@ import {withDatabase} from "@/integrations/database/transaction.server";
 import {users,criteria,criterionVersions,rubrics,rubricVersions,rubricItems,bosses,appConfig,auditLogs,sessions} from "@/integrations/database/schema";
 import {criterionInput,rubricInput,bossInput} from "./studio-schema";
 import {resolveMeetingPolicy} from "@/config/policies";
+import {loadAssignedRubric} from "@/modules/bosses/assigned-rubric.server";
+import {resolveStagePlan} from "@/config/stage-plan";
 import {inspectAgent} from "@/modules/bosses/configuration";
 import {getNapsterReadClient} from "@/integrations/napster/client.server";
 type Db=Parameters<Parameters<typeof withDatabase>[0]>[0];
@@ -69,12 +71,14 @@ async function configurationWindow(tx:Tx,agentIds:string[],bossId?:string){
 export async function saveBoss(actor:string,input:unknown,id?:string){
  const v=bossInput.parse(input);
  const previous=await withDatabase(db=>db.transaction(async tx=>{await admin(tx,actor);if(!id)return null;const [b]=await tx.select().from(bosses).where(eq(bosses.id,z.uuid().parse(id)));if(!b||b.status==="archived"||b.slug!==v.slug)throw Error("Boss unavailable");return b;}));
+ // Published persona edits use the same verified synchronization service as Registry Sync.
+ if(previous?.status==="published"&&previous.personaInstructions!==v.personaInstructions&&previous.napsterAgentId===v.napsterAgentId&&previous.avatarRef===v.avatarRef&&(previous.researchConfig as {enabled?:boolean}).enabled===v.researchConfig.enabled){return synchronizeBoss(actor,previous.id,{expectedRevision:previous.configRevision,personaInstructions:v.personaInstructions,stagePlan:v.meetingPolicyOverride.stagePlan,configuration:v});}
  const verified=inspectAgent(v,await getNapsterReadClient().getAgent(v.napsterAgentId));
  return withDatabase(db=>db.transaction(async tx=>{await admin(tx,actor);
  const [current]=id?await tx.select().from(bosses).where(eq(bosses.id,id)).for("update"):[undefined];
  if(id&&(!current||!previous||current.configRevision!==previous.configRevision||current.status!==previous.status||current.slug!==v.slug))throw Error("Boss changed; reload");
  const g=await configurationWindow(tx,[...new Set([v.napsterAgentId,...(current?[current.napsterAgentId]:[])])],id);
- resolveMeetingPolicy(g.meetingPolicy,v.meetingPolicyOverride);await requirePublishedRubric(tx,v.rubricVersionId);
+ const effective=resolveMeetingPolicy(g.meetingPolicy,v.meetingPolicyOverride);const assigned=await loadAssignedRubric(tx,v.rubricVersionId);resolveStagePlan(effective.stagePlan,assigned.rubric.items);await requirePublishedRubric(tx,v.rubricVersionId);
  if(current?.status==="published"&&verified.researchConfig.syncStatus!=="matched")throw Error("Published configuration must match provider readback");
  const fields={...v,...verified};
  const [b]=id?await tx.update(bosses).set({...fields,configRevision:sql`${bosses.configRevision}+1`,updatedAt:new Date()}).where(eq(bosses.id,id)).returning():await tx.insert(bosses).values(fields).returning();
@@ -106,17 +110,29 @@ export async function changeBossStatus(actor:string,id:string,operation:"publish
  }));
 }
 
-export async function synchronizeBoss(actor:string,id:string){
+export async function synchronizeBoss(actor:string,id:string,update?:{expectedRevision:number;personaInstructions:string;stagePlan:unknown;silenceDurationMs?:number;configuration?:z.infer<typeof bossInput>}){
  z.uuid().parse(id);
- const prior=await withDatabase(db=>db.transaction(async tx=>{await admin(tx,actor);const [b]=await tx.select().from(bosses).where(eq(bosses.id,id)).for("update");if(!b||b.status==="archived")throw Error("Boss unavailable");await configurationWindow(tx,[b.napsterAgentId],id);
+ const prior=await withDatabase(db=>db.transaction(async tx=>{await admin(tx,actor);const [b]=await tx.select().from(bosses).where(eq(bosses.id,id)).for("update");if(!b||b.status==="archived")throw Error("Boss unavailable");const g=await configurationWindow(tx,[b.napsterAgentId],id);
+ if(update){if(b.status!=="published"||b.configRevision!==update.expectedRevision||!b.rubricVersionId)throw Error("Boss revision changed");z.string().trim().min(1).max(16000).parse(update.personaInstructions);if(update.silenceDurationMs!==undefined)z.number().int().min(1500).max(3000).parse(update.silenceDurationMs);const config=update.configuration?bossInput.parse(update.configuration):null;if(config&&(config.slug!==b.slug||config.napsterAgentId!==b.napsterAgentId||config.avatarRef!==b.avatarRef||config.personaInstructions!==update.personaInstructions||config.researchConfig.enabled!==(b.researchConfig as {enabled?:boolean}).enabled))throw Error("Provider mapping changed; save separately");const rubricId=config?.rubricVersionId??b.rubricVersionId;const assigned=await loadAssignedRubric(tx,rubricId);await requirePublishedRubric(tx,rubricId);const effective=resolveMeetingPolicy(g.meetingPolicy,config?.meetingPolicyOverride??{...b.meetingPolicyOverride as object,stagePlan:update.stagePlan});resolveStagePlan(effective.stagePlan,assigned.rubric.items);}
  const [shared]=await tx.select({id:bosses.id}).from(bosses).where(and(eq(bosses.napsterAgentId,b.napsterAgentId),ne(bosses.id,id),inArray(bosses.status,["draft","published"]))).limit(1);if(shared)throw Error("Shared agent cannot be changed globally");
  await tx.update(bosses).set({researchConfig:{...b.researchConfig as object,syncStatus:"synchronizing"},updatedAt:new Date()}).where(eq(bosses.id,id));return b;}));
  const researchConfig=z.object({enabled:z.boolean()}).parse(prior.researchConfig),api=getNapsterReadClient();
  let verified:ReturnType<typeof inspectAgent>|undefined;
  try{const agent=await api.getAgent(prior.napsterAgentId);if(prior.avatarRef&&prior.avatarRef!==agent.companionId)throw Error("Companion mismatch");if(researchConfig.enabled&&agent.useWebSearch!==true)throw Error("Research enablement awaits bounded provider experiment");if(agent.disableIdleTimeout!==false||agent.mode!=="conversation"||!agent.voiceId)throw Error("Provider configuration unavailable");
- const patch={providerSettings:{...agent.providerSettings,instructions:prior.personaInstructions},useWebSearch:researchConfig.enabled};
- const after=agent.providerSettings?.instructions===prior.personaInstructions&&agent.useWebSearch===researchConfig.enabled?agent:await api.patchAgent(agent.id,patch);
- verified=inspectAgent({...prior,researchConfig},after);if(verified.researchConfig.syncStatus!=="matched")throw Error("Readback mismatch");
+ const personaInstructions=update?.personaInstructions??prior.personaInstructions;
+ const oldTurn=agent.providerSettings?.turnDetection;let turnDetection=oldTurn;
+ if(update){const current=inspectAgent({...prior,researchConfig},agent);if(current.researchConfig.syncStatus!=="matched")throw Error("Existing provider configuration drift");const old=update.silenceDurationMs===undefined?oldTurn:z.object({threshold:z.number(),prefix_padding_ms:z.number(),silence_duration_ms:z.number()}).passthrough().parse(oldTurn);
+  let channel:unknown;try{channel=await api.getAgentChannel(agent.id);}catch(err){if((err as {status?:number}).status!==404)throw err;}
+  if(channel!==undefined){const c=z.object({providerSettings:z.object({instructions:z.unknown().optional(),turnDetection:z.unknown().optional()}).passthrough().nullable().optional(),useWebSearch:z.boolean().nullable().optional()}).passthrough().parse(channel);if(c.providerSettings?.instructions!=null||c.providerSettings?.turnDetection!=null||c.useWebSearch===false)throw Error("WebRTC override requires separate review");}
+  if(update.silenceDurationMs!==undefined)turnDetection={...old as object,silence_duration_ms:update.silenceDurationMs};
+ }
+ const patch={providerSettings:{...agent.providerSettings,instructions:personaInstructions,...(update?.silenceDurationMs!==undefined?{turnDetection}:{})},useWebSearch:researchConfig.enabled};
+ const after=!update&&agent.providerSettings?.instructions===personaInstructions&&agent.useWebSearch===researchConfig.enabled?agent:await api.patchAgent(agent.id,patch);
+ verified=inspectAgent({...prior,personaInstructions,researchConfig},after);if(verified.researchConfig.syncStatus!=="matched")throw Error("Readback mismatch");
+ if(update){if(JSON.stringify(after.providerSettings?.turnDetection)!==JSON.stringify(turnDetection)||after.voiceId!==agent.voiceId||after.companionId!==agent.companionId||JSON.stringify(after.functions?.slice().sort())!==JSON.stringify(agent.functions?.slice().sort()))throw Error("Voice behavior readback mismatch");}
  }catch{await withDatabase(db=>db.transaction(async tx=>{await admin(tx,actor);const [b]=await tx.select().from(bosses).where(eq(bosses.id,id)).for("update");if(b?.configRevision===prior.configRevision&&(b.researchConfig as {syncStatus?:string}).syncStatus==="synchronizing"){await tx.update(bosses).set({researchConfig:{...prior.researchConfig as object,syncStatus:"synchronization-failed"},updatedAt:new Date()}).where(eq(bosses.id,id));await tx.insert(auditLogs).values({actorUserId:actor,actorType:"admin",action:"provider-sync",resourceType:"boss",resourceId:id,outcome:"unresolved"});}}));throw Error("Provider synchronization unresolved; last verified configuration retained");}
- return withDatabase(db=>db.transaction(async tx=>{await admin(tx,actor);const [b]=await tx.select().from(bosses).where(eq(bosses.id,id)).for("update");if(!b||b.configRevision!==prior.configRevision||(b.researchConfig as {syncStatus?:string}).syncStatus!=="synchronizing"||!verified)throw Error("Configuration changed");await tx.update(bosses).set({...verified,configRevision:b.configRevision+1,updatedAt:new Date()}).where(eq(bosses.id,id));await audit(tx,actor,"provider-sync","boss",id);}));
+ return withDatabase(db=>db.transaction(async tx=>{await admin(tx,actor);const [b]=await tx.select().from(bosses).where(eq(bosses.id,id)).for("update");if(!b||b.configRevision!==prior.configRevision||(b.researchConfig as {syncStatus?:string}).syncStatus!=="synchronizing"||!verified)throw Error("Configuration changed");const [saved]=await tx.update(bosses).set({... (update?.configuration?bossInput.parse(update.configuration):update?{personaInstructions:update.personaInstructions,meetingPolicyOverride:{...b.meetingPolicyOverride as object,stagePlan:update.stagePlan}}:{}),...verified,configRevision:b.configRevision+1,updatedAt:new Date()}).where(eq(bosses.id,id)).returning();await audit(tx,actor,update?"voice-behavior-sync":"provider-sync","boss",id);return saved;}));
 }
+
+/** Audited display metadata only; does not change persona, rubric, provider or timing. */
+export async function updateBossPresentation(actor:string,id:string,expectedRevision:number,specialization:string){const niche=z.string().trim().min(1).max(150).parse(specialization);return withDatabase(db=>db.transaction(async tx=>{await admin(tx,actor);const [b]=await tx.select().from(bosses).where(eq(bosses.id,z.uuid().parse(id))).for("update");if(!b||b.status==="archived"||b.configRevision!==expectedRevision)throw Error("Boss changed; reload");await configurationWindow(tx,[b.napsterAgentId],id);await tx.update(bosses).set({specialization:niche,configRevision:b.configRevision+1,updatedAt:new Date()}).where(eq(bosses.id,id));await audit(tx,actor,"update-presentation","boss",id);}));}

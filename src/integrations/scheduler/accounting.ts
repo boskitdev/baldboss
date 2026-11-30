@@ -2,7 +2,7 @@ import {z} from "zod";
 import {deadlineJob,type DeadlineJob} from "./qstash";
 const integer=z.number().int().nonnegative().max(1000000);
 const operation=z.object({job:deadlineJob,messageId:z.string().regex(/^[A-Za-z0-9_-]{1,200}$/).nullable(),state:z.enum(["claimed","published","unknown","cancel_requested","delivered","cancelled","failed"]),attempts:integer.max(4),checkedAt:z.number().int().positive().optional(),observedAt:z.number().int().positive().optional()});
-const allocation=z.object({unused:integer.max(44),closed:z.boolean(),operations:z.record(z.string(),operation)});
+const allocation=z.object({unused:integer.max(88),closed:z.boolean(),operations:z.record(z.string(),operation)});
 const windowFields=z.object({windowId:z.string().min(1).max(100),externalObserved:integer,externalVerified:z.boolean(),allocations:z.record(z.uuid(),allocation),lastCallback:z.number().int().positive().optional(),resetAt:z.iso.datetime().optional()});
 const archivedWindow=windowFields.extend({archivedAt:z.iso.datetime(),evidence:z.string().max(300)});
 const schema=windowFields.extend({history:z.array(archivedWindow).optional()});
@@ -14,12 +14,12 @@ export function schedulerLedger(policy:unknown):SchedulerLedger{
 }
 export function terminal(state:string){return ["delivered","cancelled","failed"].includes(state);}
 export function schedulerTotals(l:SchedulerLedger,ceiling=500){
- if(!Number.isInteger(ceiling)||ceiling<50||ceiling>500)throw Error("Invalid scheduler ceiling");
+ if(!Number.isInteger(ceiling)||ceiling<50||ceiling>1000)throw Error("Invalid scheduler ceiling");
  let consumed=l.externalObserved,reserved=0,active=0,unresolved=0;
  for(const a of Object.values(l.allocations)){reserved+=a.unused;for(const o of Object.values(a.operations)){consumed+=o.attempts;if(!terminal(o.state)){reserved+=ATTEMPTS-o.attempts;active++;if(o.state==="unknown"||o.state==="claimed"||o.state==="cancel_requested")unresolved++;}}}
  return {ceiling,consumed,reserved,active,unresolved,available:Math.max(0,ceiling-SAFETY_MARGIN-consumed-reserved),externalVerified:l.externalVerified,lastCallback:l.lastCallback??null,windowId:l.windowId};
 }
-export function reserveScheduler(l:SchedulerLedger,id:string,ceiling:number){z.uuid().parse(id);if(l.allocations[id])return l;if(!l.externalVerified||schedulerTotals(l,ceiling).available<SESSION_ENVELOPE)throw Error("Scheduler capacity unverified or exhausted");l.allocations[id]={unused:SESSION_ENVELOPE,closed:false,operations:{}};return l;}
+export function reserveScheduler(l:SchedulerLedger,id:string,ceiling:number,envelope=SESSION_ENVELOPE){z.uuid().parse(id);if(![SESSION_ENVELOPE,52,56,64,72,84,88].includes(envelope))throw Error("Invalid scheduler envelope");if(l.allocations[id])return l;if(!l.externalVerified||schedulerTotals(l,ceiling).available<envelope)throw Error("Scheduler capacity unverified or exhausted");l.allocations[id]={unused:envelope,closed:false,operations:{}};return l;}
 export function operationKey(job:DeadlineJob){return job.generation+(job.tickAt===undefined?":absolute":":tick:"+job.tickAt);}
 export function claimOperation(l:SchedulerLedger,job:DeadlineJob){deadlineJob.parse(job);const a=l.allocations[job.sessionId];if(!a||a.closed)throw Error("Scheduler allocation unavailable");const key=operationKey(job),prior=a.operations[key];if(prior){if(prior.job.sessionId!==job.sessionId||prior.job.generation!==job.generation||prior.job.deadline!==job.deadline||prior.job.tickAt!==job.tickAt)throw Error("Operation conflict");return {created:false,operation:prior};}
  if(a.unused<ATTEMPTS)throw Error("Scheduler reservation exhausted");if(job.tickAt!==undefined&&a.unused<=ATTEMPTS*2)throw Error("Recovery capacity protected");
@@ -44,9 +44,12 @@ export function inspectTerminalLogs(data:unknown,id:string){
 
 // Manual, audited rollover only on a confirmed provider reset; no guessed midnight and no active/unresolved carry-over.
 export function rolloverScheduler(l:SchedulerLedger,input:{resetAt:string;externalObserved:number;evidence:string;now?:number}){
- const reset=z.iso.datetime().parse(input.resetAt),t=Date.parse(reset),now=input.now??Date.now(),evidence=z.string().trim().min(12).max(300).parse(input.evidence),external=integer.max(500).parse(input.externalObserved);
+ const reset=z.iso.datetime().parse(input.resetAt),t=Date.parse(reset),now=input.now??Date.now(),evidence=z.string().trim().min(12).max(300).parse(input.evidence),external=integer.max(1000).parse(input.externalObserved);
  if(t>now||l.resetAt&&t<=Date.parse(l.resetAt)||l.history?.some(w=>w.resetAt===reset))throw Error("Unverified or non-monotonic provider reset");
  if(Object.values(l.allocations).some(a=>!a.closed||a.unused!==0||Object.values(a.operations).some(o=>!terminal(o.state))))throw Error("Active or unresolved scheduler exposure crosses quota window; retain it");
  const {history,...old}=l;
  return schema.parse({windowId:"provider-attested:"+reset,resetAt:reset,externalObserved:external,externalVerified:true,allocations:{},history:[...(history??[]),{...old,archivedAt:new Date(now).toISOString(),evidence}]});
 }
+
+// Expired operations of settled sessions may remain conservatively reserved, without blocking a new session forever.
+export function schedulerActivationAvailable(l:SchedulerLedger,ceiling=500,now=Math.floor(Date.now()/1000),envelope=SESSION_ENVELOPE){return l.externalVerified&&schedulerTotals(l,ceiling).available>=envelope&&Object.values(l.allocations).every(a=>a.closed&&Object.values(a.operations).every(o=>terminal(o.state)||o.job.deadline<now));}

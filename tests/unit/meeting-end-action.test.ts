@@ -1,0 +1,17 @@
+import {expect,it,vi,beforeEach} from "vitest";
+vi.mock("server-only",()=>({}));
+vi.mock("@/integrations/database/client.server",()=>({getDatabase:vi.fn()}));
+const m=vi.hoisted(()=>({end:vi.fn(),recover:vi.fn(),after:vi.fn()}));
+vi.mock("@/common/server/auth",()=>({requireUser:async()=>({id:"owner"})}));
+vi.mock("@/modules/sessions/connection.server",()=>({endControlledSession:m.end,recoverClosedHistory:m.recover,protectPendingAdmission:vi.fn(),cleanupExpiredUnboundAdmissions:vi.fn(),issueControlledConnection:vi.fn(),confirmControlledReady:vi.fn()}));
+vi.mock("@/modules/sessions/admission.server",()=>({reserveControlledSession:vi.fn()}));
+vi.mock("@/modules/sessions/lifecycle.server",()=>({resolveUserChange:vi.fn(),freezePitch:vi.fn(),freezeRevision:vi.fn(),extendPitch:vi.fn()}));
+vi.mock("@/modules/sessions/execution-policy",()=>({stagingDeployment:()=>null}));
+vi.mock("@/modules/sessions/execution-request.server",()=>({assertStagingRequest:vi.fn()}));
+vi.mock("@/integrations/scheduler/accounting.server",()=>({reconcileSchedulerOperations:vi.fn()}));
+vi.mock("next/server",()=>({after:m.after}));
+import {endMeeting} from "../../src/app/(protected)/meeting/actions";
+const id="b6d8bbea-e860-4a80-91f6-82102efe2f8d";
+beforeEach(()=>vi.resetAllMocks());
+it("propagates a nonthrowing unresolved result rather than fabricating settlement",async()=>{m.end.mockResolvedValue({resolved:false});expect(await endMeeting(id)).toEqual({resolved:false});expect(m.end).toHaveBeenCalledWith(id,"user_requested","owner");});
+it("returns verified completed result and unresolved on error",async()=>{m.end.mockResolvedValueOnce({resolved:true}).mockRejectedValueOnce(Error("pending cost"));expect(await endMeeting(id)).toEqual({resolved:true});expect(await endMeeting(id)).toEqual({resolved:false});});

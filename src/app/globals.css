@@ -1,3 +1,27 @@
 @import "tailwindcss";
 :root { color-scheme: dark; }
 body { background: #141414; color: #f4f4f5; font-family: Arial, Helvetica, sans-serif; }
+
+/* Shared interaction affordances, including native controls outside the UI primitives. */
+button:not(:disabled), select:not(:disabled), summary, a[href], [role="button"]:not([aria-disabled="true"]), [role="menuitem"]:not([aria-disabled="true"]), [role="combobox"]:not([aria-disabled="true"]), [role="option"]:not([aria-disabled="true"]), input:is([type="button"],[type="submit"],[type="reset"],[type="checkbox"],[type="radio"]):not(:disabled) { cursor: pointer; }
+button:disabled, select:disabled, input:is([type="button"],[type="submit"],[type="reset"],[type="checkbox"],[type="radio"]):disabled, [aria-disabled="true"] { cursor: not-allowed; }
+
+/* App owns geometry from entry to close; SDK widgets cannot expand the page. */
+[data-boss-frame] { aspect-ratio: 16 / 9; isolation: isolate; contain: layout paint; overflow: hidden; border-radius: 0 !important; }
+[data-boss-player] { isolation: isolate; position: absolute; inset: 0; width: 100%; height: 100%; overflow: hidden; border-radius: 0 !important; }
+[data-boss-frame]:not([data-live-frame]):not([data-player-phase="permissionPending"]):not([data-player-phase="permissionBlocked"]):not([data-player-phase="permissionDismissed"]) [data-boss-player] { visibility: hidden; }
+[data-boss-frame][data-live-frame][data-player-phase="readyVideo"] [data-boss-loading],
+[data-boss-frame]:is([data-player-phase="permissionPending"],[data-player-phase="permissionBlocked"],[data-player-phase="permissionDismissed"]) [data-boss-loading] { display: none; }
+[data-boss-frame]:is([data-player-phase="permissionPending"],[data-player-phase="permissionBlocked"],[data-player-phase="permissionDismissed"]) [data-boss-player] { overflow: auto; }
+[data-boss-player] [data-boss-media-path]::before,
+[data-boss-player] [data-boss-media-path]::after { content: none !important; display: none !important; }
+/* This class is assigned only to BaldBoss's inline SDK instance. */
+.baldboss-sdk-root:not([data-boss-player] .baldboss-sdk-root) { visibility: hidden !important; pointer-events: none !important; }
+
+/* Catalog cards: layout, entrance and hover use separate transform properties. */
+.boss-lineup{isolation:isolate;padding:4px 5px 10px}
+.boss-card{--rest-angle:0deg;--lift:0px;--zoom:1;transform:translateY(var(--lift)) rotate(var(--rest-angle)) scale(var(--zoom));transition:transform .36s cubic-bezier(.2,.75,.25,1),border-color .36s ease,box-shadow .36s ease;animation:boss-enter .45s both;animation-delay:calc(var(--card-index)*45ms)}
+.boss-card:hover,.boss-card:focus-visible{--lift:-7px;--zoom:1.03;z-index:10;border-color:#facc15;box-shadow:0 12px 24px #0006}
+@keyframes boss-enter{from{opacity:0;translate:0 12px}to{opacity:1;translate:0 0}}
+@media(min-width:1024px){.boss-lineup{gap:10px}.boss-lineup .boss-card:nth-child(3n+1){--rest-angle:-1.25deg}.boss-lineup .boss-card:nth-child(3n){--rest-angle:1.25deg}}
+@media(prefers-reduced-motion:reduce){.boss-card{animation:none;transition:none}.boss-card:hover,.boss-card:focus-visible{--lift:0px;--zoom:1}}

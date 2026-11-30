@@ -1,8 +1,4 @@
-import Link from "next/link";
 import {loadPublishedBossCatalog} from "@/modules/bosses/catalog.server";
+import {HomeHero} from "@/modules/bosses/components/home-hero";
 export const dynamic="force-dynamic";
-export default async function Home(){const {defaultBoss:boss,bosses:list}=await loadPublishedBossCatalog();
- return <main className="mx-auto flex min-h-[calc(100dvh-4rem)] max-w-5xl flex-col px-6 py-8"><section className="flex flex-1 flex-col justify-center py-16"><p className="mb-5 text-xs font-semibold tracking-[.25em] text-yellow-400">PRODUCT INNOVATION DEPARTMENT</p><h1 className="max-w-3xl text-5xl font-black tracking-tight sm:text-7xl">Your idea.<br/>My headache.</h1><p className="mt-6 max-w-lg text-lg text-zinc-400">Pitch your idea. Face the questions. Leave with a better plan.</p>
- {boss?<div className="mt-8"><h2 className="text-2xl font-bold">{boss.displayName}</h2><p>{boss.specialization} · {boss.description}</p><Link className="inline-block mt-3 rounded bg-zinc-800 px-4 py-2" href={"/prepare/"+boss.id}>Meeting preparation</Link>{list.length>1&&<details className="mt-4"><summary className="cursor-pointer">Choose another Boss</summary><ul className="mt-2 space-y-2">{list.filter(x=>x.id!==boss.id).map(x=><li key={x.id}><Link href={"/prepare/"+x.id}>{x.displayName} — {x.specialization}</Link></li>)}</ul></details>}</div>:<p className="mt-8 text-zinc-400">No published Boss is currently available.</p>}
- <button disabled className="mt-8 w-fit rounded-md bg-yellow-400 px-6 py-3 font-bold text-black opacity-60">Meet the Boss — coming soon</button><p className="mt-3 text-sm text-zinc-500">Live meetings are not enabled yet.</p></section><footer className="border-t border-zinc-800 pt-5 text-sm text-zinc-400">Get roasted before you get funded.</footer></main>;
-}
+export default async function Home(){const {bosses}=await loadPublishedBossCatalog();return <HomeHero bosses={bosses}/>;}

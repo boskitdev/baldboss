@@ -1,0 +1,3 @@
+"use client";
+import {useState} from "react";
+export function BossPortrait({name,url,className="",fit="cover"}:{name:string;url:string;className?:string;fit?:"cover"|"contain"}){const [failed,setFailed]=useState(false);return <div className={"relative overflow-hidden bg-zinc-800 "+className}>{failed?<div role="img" aria-label={name+" portrait unavailable"} className="absolute inset-0 grid place-items-center text-center text-xs text-zinc-400">Portrait unavailable</div>:<img src={url} alt={name} onError={()=>setFailed(true)} className={"h-full w-full object-center "+(fit==="contain"?"object-contain":"object-cover")} decoding="async"/>}</div>}

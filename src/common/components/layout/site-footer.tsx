@@ -1,0 +1,2 @@
+import Link from "next/link";
+export function SiteFooter(){return <footer data-site-footer className="shrink-0 border-t border-zinc-800"><div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-x-5 gap-y-2 px-4 py-5 text-xs text-zinc-400 sm:px-8"><p>Get roasted before you get funded.</p><nav aria-label="Footer navigation" className="flex gap-4"><Link className="hover:text-yellow-400" href="/privacy">Privacy</Link><Link className="hover:text-yellow-400" href="/terms">Terms</Link></nav></div></footer>;}

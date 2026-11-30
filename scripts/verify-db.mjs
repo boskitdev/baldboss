@@ -34,7 +34,7 @@ const indexes=await sql`SELECT t.relname AS table_name,i.relname AS name,x.indis
 const expectedIndexes=Object.values(snapshot.tables).flatMap(t=>Object.values(t.indexes).map(i=>[t.name,i.name.slice(0,63),i.isUnique].join(":"))).sort();
 const actualIndexes=indexes.map(i=>[i.table_name,i.name,i.unique_index].join(":")).sort();
 if(JSON.stringify(expectedIndexes)!==JSON.stringify(actualIndexes)||indexes.some(i=>!i.valid))throw new Error("Index drift: missing "+expectedIndexes.filter(k=>!actualIndexes.includes(k)).join(",")+"; unexpected "+actualIndexes.filter(k=>!expectedIndexes.includes(k)).join(","));
-const guards=await sql`SELECT tgname FROM pg_trigger WHERE NOT tgisinternal AND tgenabled <> 'D' AND tgname IN ('criterion_version_guard','rubric_version_guard','rubric_item_guard','criteria_published_guard','rubrics_published_guard','bosses_published_guard','ledger_history_guard')`;
-if(journal.entries.some(e=>e.tag==="0002_publication_guards")&&guards.length!==7)throw new Error("Publication or ledger trigger missing");
+const guards=await sql`SELECT tgname FROM pg_trigger WHERE NOT tgisinternal AND tgenabled <> 'D' AND tgname IN ('criterion_version_guard','rubric_version_guard','rubric_item_guard','criteria_published_guard','rubrics_published_guard','bosses_published_guard','ledger_history_guard','assessment_history_guard','assessment_item_history_guard','report_history_guard')`;
+if(journal.entries.some(e=>e.tag==="0002_publication_guards")&&guards.length!==(journal.entries.some(e=>e.tag==="0003_assessment_revisions")?10:7))throw new Error("Publication or ledger trigger missing");
 if(Object.keys(snapshot.tables).length!==20)throw new Error("Expected exactly 20 application tables");
 console.log("Verified",Object.keys(snapshot.tables).length,"tables,",actual.length,"columns,",constraints.length,"constraints,",indexes.length,"indexes,",applied.length,"applied migrations,",guards.length,"publication/ledger guards");

@@ -1,0 +1,13 @@
+import {createRoot} from "react-dom/client";
+import {HomeHero,type CatalogBoss} from "../../src/modules/bosses/components/home-hero";
+import {Boardroom} from "../../src/modules/bosses/components/boardroom";
+import {RoomProfile} from "../../src/modules/bosses/components/room-profile";
+import {PreparationForm} from "../../src/modules/sessions/components/preparation-form";
+import {SiteShell} from "../../src/common/components/layout/site-shell";
+import {PageLoader} from "../../src/common/components/layout/page-loader";
+const all=(window as unknown as {catalog:CatalogBoss[]}).catalog;
+const count=new URLSearchParams(location.search).get("count");
+const data=count===null?all:Array.from({length:Number(count)},(_,i)=>all[i]??{...all[i%all.length],id:"extra-"+i,displayName:"Extra Boss "+i});
+const path=location.pathname;
+const boss=all.find(b=>path==="/prepare/"+b.id)??all[0];
+createRoot(document.getElementById("root")!).render(<SiteShell>{path==="/loading"?<PageLoader/>:path==="/short"?<main className="p-4">Short page</main>:path==="/long"?<main className="min-h-[1200px] p-4">Long page</main>:path==="/boardroom"?<Boardroom bosses={data}/>:path.startsWith("/prepare/")?<main className="mx-auto max-w-[1024px] px-4 sm:px-6 py-6"><a href="/boardroom" className="inline-block mb-4 text-sm text-yellow-400">← Back to the Boardroom</a><PreparationForm bossId={boss.id} controlled={false} profile={<RoomProfile boss={boss} targetSeconds={150} allowance={1209}/>}/></main>:<HomeHero bosses={data}/>}</SiteShell>);
