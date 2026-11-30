@@ -55,4 +55,5 @@ const sql=neon(e.DATABASE_URL);
   const browser=args[0]?.includes("verify-")&&args[0]?.includes("browser");const result=spawnSync(cmd,args,{stdio:"inherit",env:browser?{PATH:e.PATH,HOME:e.HOME,TMPDIR:e.TMPDIR??"/tmp"}:{...e,BALDBOSS_RUN_DB_TESTS:"0"},timeout:180000});
   if(result.status!==0)throw Error("Staging read-only verification failed: "+args.join(" "));
  }
+ if(!state.live_enabled&&state.release===null){const verify=spawnSync(process.execPath,["--conditions=react-server","--import","tsx","scripts/verify-staging-public.ts"],{stdio:"inherit",env:e,timeout:120000});if(verify.status!==0)throw Error("Staging public activation preflight failed");}
  console.log("BALDBOSS_READ_ONLY_DEPLOY_VERIFIED");
