@@ -27,6 +27,20 @@ if(e.VERCEL_ENV==="preview"&&e.VERCEL_GIT_COMMIT_REF==="product-completion"&&e.B
  process.exit(0);
 }
 
+// Production uses the existing live database without creating a second budget or changing provider routing.
+if(e.VERCEL_ENV==="production"&&e.BALDBOSS_LIVE_PRODUCTION_MIRROR==="1"){
+ const allowed=["ep-long-truth-bb53huab-pooler.c-15.us-east-1.aws.neon.tech","ep-long-truth-bb53huab.c-15.us-east-1.aws.neon.tech"];
+ if(e.VERCEL_GIT_REPO_OWNER!=="boskitdev"||e.VERCEL_GIT_REPO_SLUG!=="baldboss"||e.VERCEL_GIT_COMMIT_REF!=="main"||e.BALDBOSS_PREVIEW_ISOLATED==="1"||e.BALDBOSS_RUN_DB_TESTS==="1"||e.BALDBOSS_PUBLIC_ORIGIN!=="https://baldboss.vercel.app"||e.BALDBOSS_DEADLINE_URL!=="https://baldboss-git-live-hardening-boskit.vercel.app/api/internal/deadline"||!allowed.includes(new URL(e.DATABASE_URL??"").hostname)||!allowed.includes(new URL(e.DATABASE_URL_UNPOOLED??e.DATABASE_URL??"").hostname))throw Error("Unexpected shared live database or production origin");
+ const liveSql=neon(e.DATABASE_URL);
+ const [state]=await liveSql`SELECT live_enabled,usage_policy->'stagingHandoff'->>'productionBudgetLocked' AS locked,usage_policy->'publicExecution'->>'revision' AS release FROM app_config WHERE id='global'`;
+ if(!state||!state.live_enabled||state.locked!=="true"||state.release!=="owner-2026-11-30-staging-public")throw Error("Shared live release not approved");
+ for(const [cmd,args] of [[process.execPath,["--conditions=react-server","--import","tsx","scripts/refresh-launch-catalog.ts","--read-only-staging"]],["npm",["run","db:verify"]]]){
+  const result=spawnSync(cmd,args,{stdio:"inherit",env:e,timeout:180000});if(result.status!==0)throw Error("Shared live production verification failed: "+args.join(" "));
+ }
+ console.log("BALDBOSS_SHARED_LIVE_PRODUCTION_VERIFIED");
+ process.exit(0);
+}
+
 // Owner-authorized production catalog rollout only. No admission or provider mutation.
 if(e.VERCEL_ENV==="production"){
  const allowed=["ep-dawn-breeze-bbmk6a0n.c-15.us-east-1.aws.neon.tech","ep-dawn-breeze-bbmk6a0n-pooler.c-15.us-east-1.aws.neon.tech"];
