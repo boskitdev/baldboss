@@ -15,6 +15,7 @@ import {withDatabase} from "@/integrations/database/transaction.server";
 import {appConfig,auditLogs,bosses,sessions,usageLedger,users} from "@/integrations/database/schema";
 import {meetingPolicySchema,resolveMeetingPolicy} from "@/config/policies";
 import {endControlledSession,stopAllControlled} from "@/modules/sessions/connection.server";
+import {schedulerCeiling} from "@/integrations/scheduler/accounting.server";
 import {schedulerLedger,schedulerTotals,rolloverScheduler,schedulerActivationAvailable} from "@/integrations/scheduler/accounting";
 import {controlledInfrastructureReady,readSupervised,supervisedSchema,SUPERVISED_RISK_REVISION,authorizedTestIdentity} from "@/modules/sessions/controlled-policy";
 type Db=Parameters<Parameters<typeof withDatabase>[0]>[0];type Tx=Parameters<Parameters<Db["transaction"]>[0]>[0];
