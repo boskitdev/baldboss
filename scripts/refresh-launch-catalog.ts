@@ -1,7 +1,7 @@
-import {eq,and,asc,desc} from "drizzle-orm";
+import {eq,and,asc,desc,isNotNull} from "drizzle-orm";
 import {mkdir,writeFile,stat} from "node:fs/promises";
 import {getDatabase} from "../src/integrations/database/client.server";
-import {appConfig,bosses,rubrics,rubricVersions,users} from "../src/integrations/database/schema";
+import {appConfig,bosses,rubrics,rubricVersions,users,sessions} from "../src/integrations/database/schema";
 import {getNapsterReadClient} from "../src/integrations/napster/client.server";
 import {verifyClearProviderInventory} from "../src/integrations/napster/inventory";
 import {stagingConfigurationIssue,STAGING_BOSS,STAGING_AGENT,stagingHandoffVerified,STAGING_ORIGIN} from "../src/modules/sessions/execution-policy";
@@ -32,6 +32,7 @@ async function run(){
  for(const {b} of list){
   const a=await api.getAgent(b.napsterAgentId),raw=await api.getAgentRaw(b.napsterAgentId) as {previewUrl?:string};
   const verified=inspectAgent({...b,researchConfig:{enabled:(b.researchConfig as {enabled?:boolean}).enabled===true}},a);
+  if(readOnly){let channel:Record<string,unknown>|null=null,channelStatus="read";try{channel=await api.getAgentChannel(a.id) as Record<string,unknown>;}catch(e){channelStatus=(e as {status?:number}).status===404?"absent":"unavailable";}const override=typeof channel?.useWebSearch==="boolean"?channel.useWebSearch:null;console.log("BALDBOSS_RESEARCH_CHANNEL_READBACK "+JSON.stringify({name:b.displayName,revision:b.configRevision,configured:(b.researchConfig as {enabled?:boolean}).enabled===true,agent:a.useWebSearch??null,channel:override,channelStatus,effective:channelStatus==="unavailable"?null:override??a.useWebSearch??null}));}
   if(verified.researchConfig.syncStatus!=="matched"||a.companionId!==b.avatarRef||a.functions?.length!==attachments.length||a.functions.some(id=>!attachments.includes(id)))throw Error("Provider mapping or attachments mismatch");
   const dest="public/portraits/"+z.uuid().parse(b.id)+".webp";
   let imageVerified=false;
@@ -50,6 +51,7 @@ async function run(){
   console.log("BALDBOSS_LINEUP_VERIFIED "+JSON.stringify({id:b.id,name:b.displayName,agent:b.napsterAgentId,companion:b.avatarRef,niche:b.specialization,rubric:b.rubricVersionId,revision:b.configRevision,status:b.status,sync:verified.researchConfig.syncStatus,attachments:a.functions.length,image:imageVerified}));
   catalog.push({id:b.id,displayName:b.displayName,specialization:b.specialization,description:b.description,isDefault:b.isDefault,portraitUrl:"/portraits/"+b.id+".webp",imageVerified});
  }
+ if(readOnly){const recent=await db.select({id:sessions.id,providerId:sessions.providerConnectionId}).from(sessions).where(and(isNotNull(sessions.providerConnectionId),isNotNull(sessions.reconciledAt))).orderBy(desc(sessions.createdAt)).limit(25);let inspected=0,failed=0,totalToolCalls=0,explicitSearchNames=0,recordEvidenceCalls=0;const names:Record<string,number>={};for(let n=0;n<recent.length;n+=5){await Promise.all(recent.slice(n,n+5).map(async s=>{try{const items=await api.getSessionItems(s.providerId!,8000);const calls:Record<string,number>={};for(const item of items){if(!item||typeof item!=="object")continue;const x=item as {type?:string;toolCall?:{name?:string};functionCall?:{name?:string};name?:string};if(!/^(toolcall|tool_call|functioncall|function_call)$/i.test(x.type??""))continue;const name=x.toolCall?.name??x.functionCall?.name??x.name;if(typeof name==="string"&&/^[A-Za-z0-9_-]{1,100}$/.test(name)){calls[name]=(calls[name]??0)+1;names[name]=(names[name]??0)+1;}else calls.unknown=(calls.unknown??0)+1;}const search=Object.entries(calls).filter(([name])=>/search|browse|internet/i.test(name)).reduce((sum,[,count])=>sum+count,0),count=Object.values(calls).reduce((a,b)=>a+b,0);inspected++;totalToolCalls+=count;explicitSearchNames+=search;recordEvidenceCalls+=calls.record_evidence??0;console.log("BALDBOSS_RESEARCH_HISTORY "+JSON.stringify({sessionId:s.id,toolCalls:count,explicitSearchNames:search,recordEvidenceCalls:calls.record_evidence??0}));}catch{failed++;}}));}console.log("BALDBOSS_RESEARCH_HISTORY_SUMMARY "+JSON.stringify({inspected,failed,totalToolCalls,explicitSearchNames,recordEvidenceCalls,toolNames:names,noConnectionsCreated:true}));}
  await writeFile("/tmp/baldboss-launch-catalog.json",JSON.stringify(catalog));console.log("BALDBOSS_LINEUP_COMPLETE "+JSON.stringify({count:catalog.length,allImages:catalog.every(c=>c.imageVerified),noConnectionsCreated:true}));
 }
 run().catch(e=>{console.error("BALDBOSS_CATALOG_REFRESH_FAILED",e instanceof Error?e.name:"unknown",e instanceof Error&&/^(?:Exact staging|Staging not|Approved admin|Tool template|Provider mapping)/.test(e.message)?e.message:"redacted");process.exitCode=1});
