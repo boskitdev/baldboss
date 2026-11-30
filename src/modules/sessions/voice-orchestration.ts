@@ -69,3 +69,9 @@ export function conversationalBoundary(media:{userTalking:boolean;bossTalking:bo
  const wait=media?.userTalking?3000:media?.bossTalking?2000:1200;
  return elapsedMs<wait&&remainingMs>wait+2000?"wait" as const:"bounded_fallback" as const;
 }
+
+export function decisionActionKey(action:string,decisionId:string){return action+":"+decisionId;}
+// Operational silence threshold, not a new administrator setting.
+export function inactivityReady(v:{now:number;lastActivity:number;deadline:number;media:{muted:boolean;audioMuted:boolean;userTalking:boolean;bossTalking:boolean}|null;pendingFinal:boolean;busy:boolean}){
+ return !!v.media&&!v.media.muted&&!v.media.audioMuted&&!v.media.userTalking&&!v.media.bossTalking&&!v.pendingFinal&&!v.busy&&v.lastActivity>0&&v.now-v.lastActivity>=10000&&v.deadline-v.now>=5000;
+}

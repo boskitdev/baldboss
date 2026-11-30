@@ -37,6 +37,17 @@ async function locked(tx:Tx,owner:string,id:string,version:number,key:string){
  if(s.rowVersion!==version||s.status!=="active"||activeLimit(s)<=new Date())throw Error("Session unavailable or stale");
  return s;
 }
+// A completed decision is replayable by its original decision identity, not a new request UUID.
+async function decisionReplay(tx:Tx,owner:string,id:string,decisionId:string,action:"accept"|"decline"|"challenge"|"warning"){
+ z.string().min(1).max(100).parse(decisionId);
+ const [u]=await tx.select().from(users).where(eq(users.id,owner)).for("update");if(u?.status!=="active")throw Error("Account unavailable");
+ const [s]=await tx.select().from(sessions).where(and(eq(sessions.id,id),eq(sessions.userId,owner))).for("update");if(!s)throw Error("Session unavailable");
+ const events=await tx.select({type:sessionEvents.eventType,payload:sessionEvents.payload}).from(sessionEvents).where(and(eq(sessionEvents.sessionId,id),sql`${sessionEvents.payload}->>'decisionId' = ${decisionId}`));
+ const accepted=events.some(e=>e.type==="pitch_extended"),declined=events.some(e=>e.type==="processing_started"),challenged=events.some(e=>e.type==="verdict_challenge_accepted"),warned=events.some(e=>e.type==="pitch_extension_decision_ready");
+ if(action==="warning"&&(warned||accepted||declined)||action==="accept"&&accepted||action==="decline"&&declined||action==="challenge"&&challenged)return s;
+ if((action==="accept"||action==="decline")&&(accepted||declined))throw Error("Conflicting time decision");
+ return null;
+}
 async function event(tx:Tx,s:Session,key:string,type:string,patch:Partial<typeof sessions.$inferInsert>,payload:Record<string,unknown>={}){
  const now=new Date();await tx.insert(sessionEvents).values({sessionId:s.id,sequence:s.nextTimelineSequence,eventType:type,stage:patch.currentStage??s.currentStage,processingState:patch.processingState??s.processingState,payload,idempotencyKey:key,occurredAt:now});
  const [r]=await tx.update(sessions).set({...patch,rowVersion:s.rowVersion+1,nextTimelineSequence:s.nextTimelineSequence+1n,updatedAt:now}).where(eq(sessions.id,s.id)).returning();return r;
@@ -199,20 +210,20 @@ export async function offerPitchExtension(owner:string,id:string,version:number,
  }));return protectStage(result,owner);
 }
 export async function acknowledgePitchWarning(owner:string,id:string,version:number,key:string,decisionId:string,observation:WarningObservation){
- const result=await withDatabase(db=>db.transaction(async tx=>{const s=await locked(tx,owner,id,version,key);idle(s,"pitch");withinStage(s);const ctx=s.contextState as {extensionDecision?:ExtensionDecision;live?:{generation?:string}};const d=ctx.extensionDecision;if(!d||d.id!==decisionId||d.generation!==(ctx.live?.generation??"fixture"))throw Error("Stale warning");if(d.state==="awaiting")return s;const ready=decisionWindow(Date.now(),d,observation);if(!ready)throw Error("Decision window unavailable");return event(tx,s,key,"pitch_extension_decision_ready",{stageDeadlineAt:new Date(ready.decisionDeadline),contextState:{...s.contextState as object,extensionDecision:ready}},{decisionId,observation});}));return protectStage(result,owner);
+ let replay=false;const result=await withDatabase(db=>db.transaction(async tx=>{const prior=await decisionReplay(tx,owner,id,decisionId,"warning");if(prior){replay=true;return prior;}const s=await locked(tx,owner,id,version,key);idle(s,"pitch");withinStage(s);const ctx=s.contextState as {extensionDecision?:ExtensionDecision;live?:{generation?:string}};const d=ctx.extensionDecision;if(!d||d.id!==decisionId||d.generation!==(ctx.live?.generation??"fixture"))throw Error("Stale warning");if(d.state==="awaiting")return s;const ready=decisionWindow(Date.now(),d,observation);if(!ready)throw Error("Decision window unavailable");return event(tx,s,key,"pitch_extension_decision_ready",{stageDeadlineAt:new Date(ready.decisionDeadline),contextState:{...s.contextState as object,extensionDecision:ready}},{decisionId,observation});}));return replay?result:protectStage(result,owner);
 }
 export async function extendPitch(owner:string,id:string,version:number,key:string,decisionId?:string){
- const result=await withDatabase(db=>db.transaction(async tx=>{const s=await locked(tx,owner,id,version,key);idle(s,"pitch");withinStage(s);const p=snapshot(s);
+ let replay=false;const result=await withDatabase(db=>db.transaction(async tx=>{if(decisionId){const prior=await decisionReplay(tx,owner,id,decisionId,"accept");if(prior){replay=true;return prior;}}const s=await locked(tx,owner,id,version,key);idle(s,"pitch");withinStage(s);const p=snapshot(s);
  if(!stageOptionalActionAllowed(s.configSnapshot,s.currentStage,s.processingState,"request_stage_extension")||s.pitchExtensions>=p.meetingPolicy.pitchMaxExtensions||!s.stageDeadlineAt)throw Error("Extension limit");
  const ctx=s.contextState as {extensionDecision?:ExtensionDecision;live?:{generation?:string}};const decision=ctx.extensionDecision;if((p.providerMode==="napster"||p.meetingPolicy.optionalTimeStrategy)&&(!decision||decision.id!==decisionId||decision.generation!==(ctx.live?.generation??"fixture")||decision.state!=="awaiting"||Date.parse(decision.decisionDeadline)<=Date.now()))throw Error("Explicit current extension decision required");
  const next=decision?new Date(Math.min(Date.parse(decision.nextDeadline),Date.now()+decision.extensionSeconds*1000)):new Date(s.stageDeadlineAt.getTime()+p.meetingPolicy.pitchExtensionSeconds*1000);
  if(next.getTime()+(p.reservationPolicy.finalizationReserveSeconds+((p.providerMode==="napster"||p.meetingPolicy.optionalTimeStrategy)?pitchTailSeconds(p.meetingPolicy,0,pinnedSpeechGrace(s.configSnapshot),pinnedChallengeReserve(s.configSnapshot)):0))*1000>activeLimit(s).getTime())throw Error("Insufficient finalization reserve");
- // Actual provider lifetime extension is unavailable until verified. Fixture can test the arithmetic only.
+ // Extend the stage within the already reserved provider lifetime; never extend the provider lease.
  if(isSmoke(s.configSnapshot))throw Error("Smoke test cannot extend");
  if(p.providerMode!=="isolated-test"){const [g]=await tx.select().from(appConfig).where(eq(appConfig.id,"global"));const [u]=await tx.select().from(users).where(eq(users.id,owner));if(!u||(s.budgetPool==="public"?!publicReleaseReady(g):!supervisedAccess(g?.usagePolicy,u.clerkUserId,s.bossId,process.env.BALDBOSS_TEST_CLERK_IDS)||!supervisedSnapshotAllowed(s.configSnapshot,g?.usagePolicy,u.clerkUserId,s.bossId,process.env.BALDBOSS_TEST_CLERK_IDS)))throw Error("Provider deadline extension not authorized");}
- return event(tx,s,key,"pitch_extended",{stageDeadlineAt:next,pitchExtensions:s.pitchExtensions+1,contextState:{...s.contextState as object,extensionDecision:null,pitchBoundaryChecked:null,pitchBoundaryReason:null,stageTargetAt:next.toISOString()}});
+ return event(tx,s,key,"pitch_extended",{stageDeadlineAt:next,pitchExtensions:s.pitchExtensions+1,contextState:{...s.contextState as object,extensionDecision:null,pitchBoundaryChecked:null,pitchBoundaryReason:null,stageTargetAt:next.toISOString(),lastPitchExtension:decision?{id:decision.id,seconds:decision.extensionSeconds,targetAt:next.toISOString()}:null}},{decisionId:decision?.id??null,extensionSeconds:decision?.extensionSeconds??p.meetingPolicy.pitchExtensionSeconds,targetAt:next.toISOString()});
  }));
- return protectStage(result,owner);
+ return replay?result:protectStage(result,owner);
 }
 
  // A provider-generated proposal draft is a candidate, not an official snapshot or user confirmation.
@@ -225,14 +236,14 @@ export async function extendPitch(owner:string,id:string,version:number,key:stri
 
 // Capture and assessment have separate bounded allowances on new pinned policies.
 export async function beginPitchCapture(owner:string,id:string,version:number,key:string,source:PitchCaptureSource="manual_done_pitching",decisionId?:string){
- const result=await withDatabase(db=>db.transaction(async tx=>{const s=await locked(tx,owner,id,version,key);idle(s,"pitch");if(isSmoke(s.configSnapshot))throw Error("Smoke test does not start evaluation");
+ let replay=false;const result=await withDatabase(db=>db.transaction(async tx=>{if(decisionId&&source==="extension_declined"){const prior=await decisionReplay(tx,owner,id,decisionId,"decline");if(prior){replay=true;return prior;}}const s=await locked(tx,owner,id,version,key);idle(s,"pitch");if(isSmoke(s.configSnapshot))throw Error("Smoke test does not start evaluation");
  const now=Date.now(),p=snapshot(s),ctx=s.contextState as {stageTargetAt?:string;extensionDecision?:ExtensionDecision;pitchBoundaryChecked?:string};const hard=s.stageDeadlineAt?.getTime()??NaN,target=Date.parse(ctx.stageTargetAt??"");
  if((isLiveNapster(s)||p.meetingPolicy.optionalTimeStrategy)&&!pitchCaptureAuthorized({source,now,target,hard,decision:ctx.extensionDecision,decisionId,hasFacts:pitchFacts(s),boundaryChecked:!!ctx.stageTargetAt&&ctx.pitchBoundaryChecked===ctx.stageTargetAt}))throw Error("Pitch completion is unavailable at this boundary");
  const extra=pitchCaptureAllowance(p.meetingPolicy),until=deadline(s,p.meetingPolicy.assessmentHardTimeoutSeconds+extra,true);
  const captureAt=extra?Math.min(now+extra*1000,until.getTime()-p.meetingPolicy.assessmentHardTimeoutSeconds*1000):Math.max(now+1000,until.getTime()-Math.min(10000,Math.floor((until.getTime()-now)/2)));
  if(captureAt-now<1000||until.getTime()-now<3000)throw Error("No safe assessment reserve");
  return event(tx,s,key,"processing_started",{processingState:"initial_assessment",processingDeadlineAt:until,contextState:{...s.contextState as object,pitchCapturePending:true,extensionDecision:null,pitchCaptureDeadlineAt:new Date(captureAt).toISOString(),pitchCaptureBoundaryAt:new Date(Math.min(now,hard||now)).toISOString(),...(isLiveNapster(s)&&continuationMs((s.configSnapshot as {boss?:{research?:{providerTurnDetection?:unknown}}}).boss?.research?.providerTurnDetection)>1000?{pitchCaptureNotBeforeAt:new Date(captureNotBefore(now,until.getTime())).toISOString()}: {})}},{source,decisionId:decisionId??null,targetAt:ctx.stageTargetAt??null,hardDeadlineAt:s.stageDeadlineAt?.toISOString()??null});
- }));console.info("BALDBOSS_PITCH_CAPTURE_STARTED",JSON.stringify({sessionId:id,source,decisionId:decisionId??null}));return protectStage(result,owner);
+ }));if(replay)return result;console.info("BALDBOSS_PITCH_CAPTURE_STARTED",JSON.stringify({sessionId:id,source,decisionId:decisionId??null}));return protectStage(result,owner);
 }
 
 function endingCap(s:Session){return activeLimit(s).getTime()-snapshot(s).reservationPolicy.finalizationReserveSeconds*1000;}
@@ -246,7 +257,7 @@ export async function openVerdictDecision(owner:string,id:string,version:number,
 }
 export async function acceptVerdictChallenge(owner:string,id:string,version:number,key:string,endingId:string,input:unknown){
  const v=challengeRequestSchema.parse(input);
- const result=await withDatabase(db=>db.transaction(async tx=>{const s=await locked(tx,owner,id,version,key);idle(s,"verdict");const {p,e}=endingContext(s);
+ let replay=false;const result=await withDatabase(db=>db.transaction(async tx=>{const prior=await decisionReplay(tx,owner,id,endingId,"challenge");if(prior){replay=true;return prior;}const s=await locked(tx,owner,id,version,key);idle(s,"verdict");const {p,e}=endingContext(s);
  if(e.id!==endingId||!challengeAvailable(p,e,Date.now(),activeLimit(s).getTime(),snapshot(s).reservationPolicy.finalizationReserveSeconds,snapshot(s).meetingPolicy.verdictSeconds,snapshot(s).meetingPolicy.assessmentHardTimeoutSeconds))throw Error("Challenge unavailable within reserved time");
  if(v.source!=="owner"&&!p.allowVoiceDecision)throw Error("Voice decision disabled");
  if(snapshot(s).providerMode==="napster"){const [g]=await tx.select({usage:appConfig.usagePolicy}).from(appConfig).where(eq(appConfig.id,"global"));const a=schedulerLedger(g?.usage).allocations[s.id];if(!a||a.closed||a.unused<24)throw Error("Insufficient protected scheduler allowance");}
@@ -255,8 +266,8 @@ export async function acceptVerdictChallenge(owner:string,id:string,version:numb
  const [final]=await tx.select().from(assessments).where(and(eq(assessments.sessionId,id),eq(assessments.phase,"final"))).orderBy(desc(assessments.revisionNo)).limit(1);if(!final?.finalizedAt)throw Error("Final assessment unavailable");
  const now=Date.now(),until=now+p.challengeSeconds*1000;
  const next:EndingState={...e,id:key,phase:"challenge",count:e.count+1,openedAt:new Date(now).toISOString(),deadline:new Date(until).toISOString(),challenge:{...v,id:key,startedAt:new Date(now).toISOString(),baseRevision:final.revisionNo}};
- return event(tx,s,key,"verdict_challenge_accepted",{stageDeadlineAt:new Date(until),contextState:{...s.contextState as object,ending:next}},{challengeId:key,count:next.count,source:v.source,criterionIds:v.rubricItemIds});
- }));return protectStage(result,owner);
+ return event(tx,s,key,"verdict_challenge_accepted",{stageDeadlineAt:new Date(until),contextState:{...s.contextState as object,ending:next}},{decisionId:endingId,challengeId:key,count:next.count,source:v.source,criterionIds:v.rubricItemIds});
+ }));return replay?result:protectStage(result,owner);
 }
 export async function startChallengeReassessment(owner:string,id:string,version:number,key:string,reason:string,affected?:string[]){
  const why=z.string().trim().min(3).max(1000).parse(reason);

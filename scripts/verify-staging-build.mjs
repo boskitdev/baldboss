@@ -132,4 +132,4 @@ for(const [cmd,args] of [["npm",["test","--","--no-file-parallelism"]],["npm",["
  if(result.status!==0)throw Error("Staging regression failed");
 }
 
-const behavior=spawnSync(process.execPath,["--conditions=react-server","--import","tsx","scripts/sync-voice-behavior.ts"],{stdio:"inherit",env:e,timeout:180000});if(behavior.status!==0)throw Error("Voice behavior maintenance incomplete");
+const behavior=spawnSync(process.execPath,["--conditions=react-server","--import","tsx","scripts/sync-nico-configuration.ts"],{stdio:"inherit",env:e,timeout:180000});if(behavior.status!==0)throw Error("Voice behavior maintenance incomplete");

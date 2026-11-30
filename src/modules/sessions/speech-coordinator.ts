@@ -49,4 +49,4 @@ export function createSpeechCoordinator(drainMs=1500,observeGuard:(kind:string)=
  };
 }
 
-export function isProactiveOperation(op:{scope:string;state:string}|null|undefined){return !!op&&["dispatched","adjacent_playback"].includes(op.state)&&/^(opening|extension|stage|processing):/.test(op.scope);}
+export function isProactiveOperation(op:{scope:string;state:string}|null|undefined){return !!op&&["dispatched","adjacent_playback"].includes(op.state)&&/^(opening|extension|stage|processing|inactivity):/.test(op.scope);}

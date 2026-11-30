@@ -12,7 +12,7 @@ export function planExtensionDecision(input:{now:number;stageDeadline:number;act
 export function shouldConfirmOpening(state:string){return state==="completed"||state==="superseded";}
 export function verdictInstruction(v:{score:string|null;coverageBps:number;verdict:string|null;acceptedChanges:number}){
  const result=v.score===null||v.verdict===null?"Official overall score and verdict unavailable: review incomplete, coverage "+v.coverageBps/100+"%. Never name an overall verdict or guess a score.":"Official final score: "+v.score+"/100. Official verdict: "+v.verdict+".";
- return "VERDICT ONLY. Previous rounds and pending questions are superseded. "+result+" Accepted changes: "+v.acceptedChanges+". "+(v.acceptedChanges===0?"The revised proposal is unchanged. ":"")+"Explain what this means, what improved, the consequential weakness and useful next action naturally using the configured persona and rubric. Do not read out numbers, criterion keys or enum names. Do not claim completed validation from a plan. No new scoring.";
+ return "VERDICT ONLY. Previous rounds and pending questions are superseded. "+result+" Accepted changes: "+v.acceptedChanges+". "+(v.acceptedChanges===0?"The revised proposal is unchanged. ":"")+"Do not claim completed validation from a plan. No new scoring.";
 }
 
 export function needsPitchCapture(hasValidCandidate:boolean,hasExtensionDecision:boolean,supervisedEvaluation:boolean){return !hasValidCandidate||hasExtensionDecision||supervisedEvaluation;}
