@@ -1,4 +1,5 @@
 import {z} from "zod";
+import {weightedAvailable,compareScoredCriteria} from "@/modules/evaluation/engine";
 const str=z.string().max(16000),score=z.number().finite().min(0).max(100).nullable();
 const proposal=z.object({summary:str,fields:z.record(z.string(),str)});
 const assessment=z.object({score,coverageBps:z.number().int().min(0).max(10000),items:z.array(z.object({rubricItemId:z.string(),status:z.string(),score,rationale:str})),priority:z.array(z.string()).optional()});
@@ -7,7 +8,9 @@ export function safeSourceUrl(value:string|null){try{const u=new URL(value??"");
 export function projectReport(raw:unknown,status:"complete"|"partial"){
  const r=reportSchema.parse(raw);
  const criteria=r.rubric.items.map(i=>{const a=r.initial?.items.find(x=>x.rubricItemId===i.id),b=r.final?.items.find(x=>x.rubricItemId===i.id);return {name:i.name,weightBps:i.weightBps,initial:a?{score:a.score,status:a.status,rationale:a.rationale}:null,final:b?{score:b.score,status:b.status,rationale:b.rationale}:null,delta:a?.score!=null&&b?.score!=null?Math.round((b.score-a.score)*100)/100:null};});
- const final=r.final??r.initial;
- return {bossName:r.boss.name,rubricName:r.rubric.name,status,original:r.original,revised:r.revised,initial:r.initial?{score:r.initial.score,coverageBps:r.initial.coverageBps}:null,final:r.final?{score:r.final.score,coverageBps:r.final.coverageBps}:null,delta:r.comparison?.delta??null,verdict:r.verdict,criteria,contributions:r.contributions,research:r.research.map(e=>({...e,sourceUrl:safeSourceUrl(e.sourceUrl)})),priorities:(final?.priority??[]).flatMap(id=>{const criterion=r.rubric.items.find(x=>x.id===id),item=final?.items.find(x=>x.rubricItemId===id);return criterion&&item?[{criterion:criterion.name,rationale:item.rationale}]:[];}),methodology:r.methodology};
+ const final=r.final??r.initial,weights=Object.fromEntries(r.rubric.items.map(i=>[i.id,i.weightBps]));
+ const summary=(a:typeof r.initial)=>{if(!a)return null;const available=weightedAvailable(a.items,weights);return {score:a.score??available.score,officialScore:a.score,provisional:a.score===null&&available.score!==null,coverageBps:a.coverageBps};};
+ const comparable=r.initial&&r.final?compareScoredCriteria(r.initial.items,r.final.items,weights):{delta:null,coverageBps:0};
+ return {bossName:r.boss.name,rubricName:r.rubric.name,status,original:r.original,revised:r.revised,initial:summary(r.initial),final:summary(r.final),delta:comparable.delta,comparableCoverageBps:comparable.coverageBps,verdict:r.verdict,criteria,contributions:r.contributions,research:r.research.map(e=>({...e,sourceUrl:safeSourceUrl(e.sourceUrl)})),priorities:(final?.priority??[]).flatMap(id=>{const criterion=r.rubric.items.find(x=>x.id===id),item=final?.items.find(x=>x.rubricItemId===id);return criterion&&item?[{criterion:criterion.name,rationale:item.rationale}]:[];}),methodology:r.methodology.replace("Weighted scores, no total or aggregate delta for incomplete coverage; source URLs are not verification.","Official scores follow pinned rubric requirements. Provisional scores use only scored weights; unknown criteria are not zero. Aggregate delta compares only criteria scored in both assessments; source URLs are not verification.")};
 }
 export type ReportProjection=ReturnType<typeof projectReport>;

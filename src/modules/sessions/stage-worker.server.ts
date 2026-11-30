@@ -13,6 +13,7 @@ import {finalizeReport} from "@/modules/reports/report.server";
 import {endControlledSession,verifyLiveStageProvider} from "./connection.server";
 import {recoverPitch,pitchRecoveryBounds} from "./pitch-recovery";
 import {proposalSchema} from "@/modules/evaluation/engine";
+import {persistAssessment} from "@/modules/evaluation/persistence.server";
 import {needsPitchCapture} from "./compact-policy";
 import {pitchWarningAt} from "./pitch-boundary";
 import {clockPolicy,meetingTiming,activeLimit} from "./meeting-clock";
@@ -54,8 +55,9 @@ export async function runStageWatchdog(job:DeadlineJob){
    if(finalizedAssessmentCanAdvance(a)&&now<reserveAt)await enterImprovement(s.userId,s.id,s.rowVersion,key);
    else if(now>=reserveAt||(s.processingDeadlineAt?.getTime()??Infinity)<=now){console.info("BALDBOSS_ASSESSMENT_WATCHDOG",JSON.stringify({sessionId:s.id,phase:"initial",assessmentStatus:a?.status??null,processingDeadline:s.processingDeadlineAt?.toISOString()??null,activeDeadline:activeLimit(s).toISOString()}));await endControlledSession(s.id,(s.contextState as {pitchCapturePending?:boolean}).pitchCapturePending?"pitch_capture_timeout":"initial_assessment_incomplete",undefined,undefined,job);return;}
   }else if(s.processingState==="final_assessment"){
-   const [a]=await db.select().from(assessments).where(and(eq(assessments.sessionId,s.id),eq(assessments.phase,"final")));
-   if(a?.finalizedAt&&(a.status==="complete"||a.status==="partial")){if(!endingPolicy(s.configSnapshot))await finalizeReport(s.userId,s.id);await enterVerdict(s.userId,s.id,s.rowVersion,key);}
+   let [a]=await db.select().from(assessments).where(and(eq(assessments.sessionId,s.id),eq(assessments.phase,"final")));let version=s.rowVersion;
+   if(!a?.finalizedAt&&(s.contextState as {pendingFinalAssessment?:unknown}).pendingFinalAssessment&&s.processingDeadlineAt&&s.processingDeadlineAt.getTime()<=now){await persistAssessment(s.userId,s.id,s.rowVersion,null,undefined,true);const [fresh]=await db.select().from(sessions).where(eq(sessions.id,s.id));version=fresh.rowVersion;[a]=await db.select().from(assessments).where(and(eq(assessments.sessionId,s.id),eq(assessments.phase,"final")));}
+   if(a?.finalizedAt&&(a.status==="complete"||a.status==="partial")){if(!endingPolicy(s.configSnapshot))await finalizeReport(s.userId,s.id);await enterVerdict(s.userId,s.id,version,key);}
    else if((s.processingDeadlineAt?.getTime()??Infinity)<=now){console.info("BALDBOSS_ASSESSMENT_WATCHDOG",JSON.stringify({sessionId:s.id,phase:"final",assessmentStatus:a?.status??null,processingDeadline:s.processingDeadlineAt?.toISOString()??null,activeDeadline:activeLimit(s).toISOString()}));await endControlledSession(s.id,"final_assessment_incomplete",undefined,undefined,job);return;}
   }else if(s.processingState==="idle"&&s.currentStage==="pitch"&&s.stageDeadlineAt&&s.stageDeadlineAt.getTime()<=now){
    if(now>=reserveAt||!s.providerConnectionId){await endControlledSession(s.id,"pitch_deadline_no_reserve",undefined,undefined,job);return;}
