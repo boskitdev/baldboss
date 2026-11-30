@@ -21,3 +21,5 @@ it("reports a classified HTTP rejection without returning the raw response",asyn
 
 import {schedulerActivationAvailable} from "../../src/integrations/scheduler/accounting";
 it("retains ambiguous expired jobs of settled sessions without blocking safe future activation",()=>{const {l,id,job}=setup();claimOperation(l,job);acknowledge(l,job,null);expect(schedulerActivationAvailable(l,500,201)).toBe(false);closeScheduler(l,id);expect(schedulerActivationAvailable(l,500,199)).toBe(false);expect(schedulerActivationAvailable(l,500,201)).toBe(true);expect(schedulerTotals(l).reserved).toBe(4);expect(schedulerActivationAvailable(l,95,201)).toBe(false);});
+
+it("supports the published 1000-message free ceiling with the same conservative margin",()=>{const l=schedulerLedger({});l.externalVerified=true;l.externalObserved=314;expect(schedulerTotals(l,1000).available).toBe(636);reserveScheduler(l,randomUUID(),1000,88);expect(schedulerTotals(l,1000).available).toBe(548);expect(()=>schedulerTotals(l,1001)).toThrow();expect(schedulerTotals(l,500).available).toBe(48);});

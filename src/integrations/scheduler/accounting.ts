@@ -14,7 +14,7 @@ export function schedulerLedger(policy:unknown):SchedulerLedger{
 }
 export function terminal(state:string){return ["delivered","cancelled","failed"].includes(state);}
 export function schedulerTotals(l:SchedulerLedger,ceiling=500){
- if(!Number.isInteger(ceiling)||ceiling<50||ceiling>500)throw Error("Invalid scheduler ceiling");
+ if(!Number.isInteger(ceiling)||ceiling<50||ceiling>1000)throw Error("Invalid scheduler ceiling");
  let consumed=l.externalObserved,reserved=0,active=0,unresolved=0;
  for(const a of Object.values(l.allocations)){reserved+=a.unused;for(const o of Object.values(a.operations)){consumed+=o.attempts;if(!terminal(o.state)){reserved+=ATTEMPTS-o.attempts;active++;if(o.state==="unknown"||o.state==="claimed"||o.state==="cancel_requested")unresolved++;}}}
  return {ceiling,consumed,reserved,active,unresolved,available:Math.max(0,ceiling-SAFETY_MARGIN-consumed-reserved),externalVerified:l.externalVerified,lastCallback:l.lastCallback??null,windowId:l.windowId};
@@ -44,7 +44,7 @@ export function inspectTerminalLogs(data:unknown,id:string){
 
 // Manual, audited rollover only on a confirmed provider reset; no guessed midnight and no active/unresolved carry-over.
 export function rolloverScheduler(l:SchedulerLedger,input:{resetAt:string;externalObserved:number;evidence:string;now?:number}){
- const reset=z.iso.datetime().parse(input.resetAt),t=Date.parse(reset),now=input.now??Date.now(),evidence=z.string().trim().min(12).max(300).parse(input.evidence),external=integer.max(500).parse(input.externalObserved);
+ const reset=z.iso.datetime().parse(input.resetAt),t=Date.parse(reset),now=input.now??Date.now(),evidence=z.string().trim().min(12).max(300).parse(input.evidence),external=integer.max(1000).parse(input.externalObserved);
  if(t>now||l.resetAt&&t<=Date.parse(l.resetAt)||l.history?.some(w=>w.resetAt===reset))throw Error("Unverified or non-monotonic provider reset");
  if(Object.values(l.allocations).some(a=>!a.closed||a.unused!==0||Object.values(a.operations).some(o=>!terminal(o.state))))throw Error("Active or unresolved scheduler exposure crosses quota window; retain it");
  const {history,...old}=l;
