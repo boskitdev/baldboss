@@ -6,6 +6,9 @@ import {getNapsterReadClient} from "../src/integrations/napster/client.server";
 import {verifyClearProviderInventory} from "../src/integrations/napster/inventory";
 import {synchronizeBoss} from "../src/modules/admin/studio.server";
 import {effectiveBossPreview} from "../src/modules/admin/effective-boss.server";
+import {stageKeys,stageInstruction} from "../src/config/stage-plan";
+import {runtimeStageActions} from "../src/modules/sessions/runtime-actions";
+import {composeMeetingProfile,configuredStageContext} from "../src/modules/sessions/meeting-instructions";
 import {stagingConfigurationIssue,stagingHandoffVerified} from "../src/modules/sessions/execution-policy";
 import {activateKillSwitch} from "../src/modules/admin/operations.server";
 const id="42adc270-2813-4785-a705-e758f44252bd",agentId="6a571641-715a-4233-a916-fa49ecc9de0b";
@@ -33,6 +36,14 @@ async function run(){
  if(b.configRevision>22){console.log("BALDBOSS_NICO_CONFIGURATION_SKIP later administrator revision");return;}
  if(b.configRevision!==22||b.personaInstructions!==persona)throw Error("Nico revision changed; no overwrite");
  const before=await effectiveBossPreview(id),plan=structuredClone(before.snapshot.stagePlan),original=await api.getAgent(agentId);
+ const oldGuidance=stageKeys.map(key=>stageInstruction(plan,key,false,runtimeStageActions({stagePlan:plan,meetingPolicy:before.snapshot.meetingPolicy,boss:{research:{enabled:before.snapshot.boss.research.enabled}}},key,key==="initial_assessment"||key==="final_assessment"?key:"idle",{})));
+ const compact=before.profile,legacy={...compact,stageGuidance:oldGuidance,meetingPolicy:before.snapshot.meetingPolicy};
+ // Exact baseline runtimeRules serialized bytes (95812f9, normal evaluation + research enabled).
+ const oldRulesBytes=3513;
+ const oldProfileBytes=Buffer.byteLength(JSON.stringify(legacy))-Buffer.byteLength(JSON.stringify(compact.runtimeRules))+oldRulesBytes;
+ const sample={remainingSeconds:20,latestUserTurns:[{text:"A founder statement",recognition:"observed_not_independently_verified"}]};
+ const actions=runtimeStageActions(before.snapshot,"pitch","idle",{});
+ console.log("BALDBOSS_INSTRUCTION_SIZE "+JSON.stringify({baselineSha:"95812f950ed6dc9903f953525593f58e3a78dda5",registryRevision:22,profileBeforeBytes:oldProfileBytes,profileAfterBytes:Buffer.byteLength(JSON.stringify(compact)),ordinaryEventBeforeBytes:Buffer.byteLength(configuredStageContext(plan,"pitch",actions,"Conversational inactivity observed",sample,"",true)),ordinaryEventAfterBytes:Buffer.byteLength(configuredStageContext(plan,"pitch",actions,"Conversational inactivity observed",sample,"",false)),stageActions:Object.fromEntries(stageKeys.map(k=>[k,runtimeStageActions(before.snapshot,k,k==="initial_assessment"||k==="final_assessment"?k:"idle",{})]))}));
  plan.stages.improvement.behavior="Act as an experienced startup adviser, not an interviewer or a rubric reader. Use the actual proposal, latest founder statement and initial assessment to identify the most consequential weakness. Choose the next action that provides the highest practical value within the remaining conversational time.\n\nWhen the founder does not know an answer, help formulate a concrete hypothesis or validation plan. Do not simply repeat the missing question.\n\nGive one specific recommendation and explain why it matters. Where useful, provide a realistic example, then allow the founder to respond.\n\nReact theatrically and with dry humor, but keep reactions proportional to the available facts. Normally use one brief roast and one actionable recommendation per turn.\n\nContinue from the founder's actual response. Do not restart the discussion or repeat an already resolved question.\n\nDo not narrate assessment, tool execution or internal stage transitions.\n\nUse the existing authorized tools to preserve meaningful facts, proposals, decisions and evidence.";
  const allowed=(process.env.BALDBOSS_TEST_CLERK_IDS??"").split(",").map(v=>v.trim()),adminIds=(process.env.ADMIN_USER_IDS??"").split(",").map(v=>v.trim());
  const admins=await db.select().from(users).where(and(eq(users.role,"admin"),eq(users.status,"active"),inArray(users.clerkUserId,allowed)));const actor=admins.find(u=>adminIds.includes(u.clerkUserId));if(!actor)throw Error("Approved administrator missing");

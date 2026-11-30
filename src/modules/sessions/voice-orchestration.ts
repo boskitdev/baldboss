@@ -55,7 +55,7 @@ export function operationPhase(processing:string,capture:boolean){return process
 export function isScoring(processing:string,capture:boolean){return operationPhase(processing,capture)!==null&&!capture;}
 export function createPhaseDispatch(){
  const states=new Map<string,{attempts:number;pending:boolean;sentAt:number}>();let currentKey="";
- return {supersede(key:string){currentKey=key;},async run(key:string,now:number,deadline:number,retryAfterMs:number,send:()=>Promise<void>){
+ return {pending(key:string){return states.get(key)?.pending===true;},supersede(key:string){currentKey=key;},async run(key:string,now:number,deadline:number,retryAfterMs:number,send:()=>Promise<void>){
   if(currentKey&&key!==currentKey)return false;
   const op=states.get(key)??{attempts:0,pending:false,sentAt:0};states.set(key,op);
   if(op.pending||op.attempts>=2||now+2000>=deadline||op.attempts&&now-op.sentAt<retryAfterMs)return false;
