@@ -30,12 +30,23 @@ export async function runStageWatchdog(job:DeadlineJob){
  if(!clock&&(s.configSnapshot as {supervisedMode?:string}).supervisedMode==="smoke"&&job.tickAt===job.deadline-15){await endControlledSession(s.id,"supervised_smoke_stop");return;}
  if(s.status==="active"){
   const boundary=stageBoundaryJob(s);if(!boundary||boundary.tickAt!==job.tickAt)return;
+  // Check once at the existing scheduled boundary, not on a new polling loop.
+  if(s.providerClosedAt){await endControlledSession(s.id,"provider_closed",undefined,undefined,job);return;}
+  if(s.providerConnectionId){
+   try{
+    const observed=await getNapsterReadClient().getSession(s.providerConnectionId);
+    if(observed.id===s.providerConnectionId&&observed.tags?.baldbossSession===s.id&&(observed.status==="closed"||observed.status==="failed")){
+     const reason=s.processingState==="initial_assessment"?(s.contextState as {pitchCapturePending?:boolean}).pitchCapturePending?"provider_closed_during_capture":"initial_assessment_incomplete":s.processingState==="final_assessment"?"final_assessment_incomplete":"provider_closed";
+     await endControlledSession(s.id,reason,undefined,undefined,job);return;
+    }
+   }catch(error){console.warn("BALDBOSS_STAGE_PROVIDER_READ_UNAVAILABLE",{sessionId:s.id});throw error;}
+  }
   const p=reservationPolicy.parse((s.configSnapshot as {reservationPolicy:unknown}).reservationPolicy);
   const reserveAt=activeLimit(s).getTime()-p.finalizationReserveSeconds*1000;
   const now=Date.now(),key="watchdog:"+s.rowVersion;
   const extension=(s.contextState as {extensionDecision?:import("./compact-policy").ExtensionDecision}).extensionDecision;
   if(s.currentStage==="pitch"&&s.processingState==="idle"&&extension?.state==="reserved"&&extension.warningDeadline&&Date.parse(extension.warningDeadline)<=now){try{await acknowledgePitchWarning(s.userId,s.id,s.rowVersion,key,extension.id,"bounded_fallback");}catch{const current=(await db.select().from(sessions).where(eq(sessions.id,s.id)))[0];if(current?.status==="active"&&current.rowVersion===s.rowVersion)await beginPitchCapture(s.userId,s.id,s.rowVersion,key+":capture","other_authorized_recovery",extension.id);}return;}
-  if(s.currentStage==="pitch"&&s.processingState==="idle"&&!extension&&s.stageDeadlineAt&&s.stageDeadlineAt.getTime()>now){const c=s.contextState as {stageTargetAt?:string;pitchBoundaryChecked?:string};const policy=(s.configSnapshot as {meetingPolicy:{optionalTimeStrategy?:string;pitchWarningSeconds:number}}).meetingPolicy;if(policy.optionalTimeStrategy&&c.stageTargetAt&&c.pitchBoundaryChecked!==c.stageTargetAt&&now>=pitchWarningAt(Date.parse(c.stageTargetAt),s.stageDeadlineAt.getTime(),policy.pitchWarningSeconds)){await offerPitchExtension(s.userId,s.id,s.rowVersion,key+":offer");return;}}
+  if(s.currentStage==="pitch"&&s.processingState==="idle"&&!extension&&s.stageDeadlineAt&&s.stageDeadlineAt.getTime()>now){const c=s.contextState as {stageTargetAt?:string;pitchBoundaryChecked?:string};const policy=(s.configSnapshot as {meetingPolicy:{optionalTimeStrategy?:string;pitchWarningSeconds:number}}).meetingPolicy;if(policy.optionalTimeStrategy&&c.stageTargetAt&&c.pitchBoundaryChecked!==c.stageTargetAt&&now>=pitchWarningAt(Date.parse(c.stageTargetAt),s.stageDeadlineAt.getTime(),policy.pitchWarningSeconds)){await offerPitchExtension(s.userId,s.id,s.rowVersion,key+":offer",{targetAt:c.stageTargetAt,deadline:s.stageDeadlineAt.toISOString()});return;}}
   if(s.currentStage==="verdict"){
    const e=readEndingState(s.contextState);
    if(e&&endingPolicy(s.configSnapshot)){

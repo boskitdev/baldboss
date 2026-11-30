@@ -1,7 +1,7 @@
 {
   "get_session_state": {
     "description": "Read the state of the current BaldBoss meeting only.",
-    "prompt": "Use before deciding the next meeting action. Never accept a user-supplied session ID.",
+    "prompt": "Use when fresh authoritative meeting state is needed, including frozen evidence during assessment. The pinned profile and current application event already supply conversational guidance. Never accept a user-supplied session ID.",
     "parameters": {
       "type": "object",
       "properties": {},
@@ -10,7 +10,7 @@
   },
   "get_evaluation_rubric": {
     "description": "Read the immutable rubric pinned to the current BaldBoss meeting.",
-    "prompt": "Call before evaluating a proposal. Use only the returned criterion IDs and weights.",
+    "prompt": "Use when the pinned rubric or exact criterion IDs and weights are not already available in the session profile. Use only the pinned criteria.",
     "parameters": {
       "type": "object",
       "properties": {},

@@ -7,7 +7,7 @@ export function createSpeechCoordinator(drainMs=1500,observeGuard:(kind:string)=
  const timeout=8000;let drainAt:number|null=null,drainOperation:number|undefined,drainTalk:string|undefined;
  function resetDrain(){if(drainAt!==null)observeGuard("playback_drain_resumed");drainAt=null;}
  function startDrain(now:number){if(drainAt!==null)return;drainAt=now;drainOperation=operation?.id;drainTalk=talkId;quietAt=now;observeGuard("playback_drain_pending");}
- function settleDrain(now:number){if(drainAt===null||!media||media.bossTalking||bossEvent||preparing||generatedAt!==null&&now-generatedAt<timeout||now-drainAt<drainMs)return;drainAt=null;terminal="completed";lastEndedId=drainTalk;lastEndedGeneratedId=generatedId;if(operation&&operation.id===drainOperation&&operation.state==="adjacent_playback")operation={...operation,state:"ended"};observeGuard("playback_drain_inferred");}
+ function settleDrain(now:number){if(drainAt===null||!media||media.bossTalking||bossEvent&&now-bossEventAt<timeout||preparing&&now-bossEventAt<timeout||generatedAt!==null&&now-generatedAt<timeout||now-drainAt<drainMs)return;drainAt=null;terminal="completed";lastEndedId=drainTalk;lastEndedGeneratedId=generatedId;if(operation&&operation.id===drainOperation&&operation.state==="adjacent_playback")operation={...operation,state:"ended"};observeGuard("playback_drain_inferred");}
  function active(now:number){return {user:media?.userTalking===true||userEvent&&now-userEventAt<1200,boss:media?.bossTalking===true||bossEvent&&now-bossEventAt<1200,preparing:preparing&&now-bossEventAt<timeout||commandAt!==null&&now-commandAt<timeout||generatedAt!==null&&now-generatedAt<timeout};}
  return {
   observe(e:VoiceEvent,now=Date.now()){
@@ -29,6 +29,14 @@ export function createSpeechCoordinator(drainMs=1500,observeGuard:(kind:string)=
    const previous=media;media=next;if(previous?.userTalking&&!next?.userTalking&&next)lastUserEnd=now;if(next?.userTalking){if(!previous?.userTalking&&!userEvent)userEpoch++;lastUserEnd=null;}
    if(next?.bossTalking){resetDrain();commandAt=null;generatedAt=null;preparing=false;terminal=null;if(!previous?.bossTalking&&operation?.state==="dispatched")operation={...operation,state:"adjacent_playback"};}if(next?.userTalking)terminal=null;
    if(previous?.bossTalking&&!next?.bossTalking&&next){bossEvent=false;if(terminal!=="interrupted"){if(drainAt===null)startDrain(now);else quietAt=drainAt;}}
+   // Missing completion events must not hold a prior command forever. Never expire
+   // a command while the raw SDK reports playback or a fresh native event is pending.
+   if(next&&!next.bossTalking&&!next.userTalking){
+    const staleCommand=commandAt!==null&&now-commandAt>=timeout,stalePreparation=preparing&&now-bossEventAt>=timeout,staleGenerated=generatedAt!==null&&now-generatedAt>=timeout;
+    if(staleCommand)commandAt=null;if(stalePreparation)preparing=false;if(staleGenerated){generatedAt=null;lastEndedGeneratedId=generatedId;}
+    if(bossEvent&&now-bossEventAt>=timeout){bossEvent=false;startDrain(now);observeGuard("playback_native_end_missing");}
+    if((staleCommand||stalePreparation||staleGenerated)&&operation?.state==="dispatched"&&!active(now).preparing&&!active(now).boss){operation={...operation,state:"superseded"};observeGuard("playback_command_expired");}
+   }
    settleDrain(now);
    const a=active(now);if(!next||a.user||a.boss||a.preparing)quietAt=null;else if(quietAt===null)quietAt=now;
    return next?{...next,userTalking:a.user,bossTalking:a.boss}:null;
