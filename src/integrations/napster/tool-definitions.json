@@ -18,8 +18,8 @@
     }
   },
   "submit_assessment": {
-    "description": "Submit candidate results only during the authorized assessment phase, using every pinned criterion and frozen evidence. Unknown scores are null. No official verdict until validated.",
-    "prompt": "Submit candidate results only during the authorized assessment phase, using every pinned criterion and frozen evidence. Unknown scores are null. No official verdict until validated.",
+    "description": "Submit candidate results only during the authorized assessment phase, using every pinned criterion and frozen evidence. Unknown scores are null. No official verdict until validated. When the result includes a committed conversational stage, its pinned guidance supersedes the prior assessment phase.",
+    "prompt": "Submit candidate results only during the authorized assessment phase, using every pinned criterion and frozen evidence. Unknown scores are null. No official verdict until validated. When the result includes a committed conversational stage, its pinned guidance supersedes the prior assessment phase.",
     "parameters": {
       "type": "object",
       "properties": {

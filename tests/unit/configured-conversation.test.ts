@@ -7,3 +7,10 @@ it("allows one operational response opportunity only after real inactivity with 
 it("uses stable action keys scoped to the decision",()=>{expect(decisionActionKey("extend","offer")).toBe(decisionActionKey("extend","offer"));expect(decisionActionKey("extend","offer")).not.toBe(decisionActionKey("decline","offer"));});
 
 it("keeps ambiguity as data, not proposal instructions",()=>{const plan=defaultStagePlan();const message=configuredStageContext(plan,"pitch",[],"Conversational inactivity observed",{latestUserTurns:[{text:"I wanna introduce my brother's son.",recognition:"ambiguous_unconfirmed"}]});expect(message).toContain("ambiguous_unconfirmed");expect(message).toContain(plan.stages.pitch.behavior);});
+
+import {optionalResponseWindow,isConsequentialPitchAmbiguity} from "../../src/modules/sessions/voice-orchestration";
+it("reserves the extended Pitch warning interval against optional response competition",()=>{const target=1796010773379;const input={stage:"pitch",target,warningSeconds:10,boundaryPending:false,continuation:2500};expect(optionalResponseWindow({...input,now:1796010762190})).toBe(false);expect(optionalResponseWindow({...input,now:target-20000})).toBe(true);expect(optionalResponseWindow({...input,now:target-20000,boundaryPending:true})).toBe(false);});
+it("marks consequential recognition uncertainty without rewriting it",()=>{expect(isConsequentialPitchAmbiguity("My application can take a photo of the food, then it will proceed a receipt.")).toBe(true);expect(isConsequentialPitchAmbiguity("A payment receipt for food")).toBe(false);});
+
+import {unresolvedPitchRecognition} from "../../src/modules/sessions/voice-orchestration";
+it("does not treat an explicit clarification as unresolved recognition",()=>{const observed="My application can take a photo of the food, then it will proceed a receipt.";expect(unresolvedPitchRecognition([observed,"I mean a cooking recipe, not a payment receipt."])).toBeUndefined();expect(unresolvedPitchRecognition([observed,"It is just a random tool."])).toBe(observed);});

@@ -78,3 +78,10 @@ export function decisionActionKey(action:string,decisionId:string){return action
 export function inactivityReady(v:{now:number;lastActivity:number;deadline:number;media:{muted:boolean;audioMuted:boolean;userTalking:boolean;bossTalking:boolean}|null;pendingFinal:boolean;busy:boolean}){
  return !!v.media&&!v.media.muted&&!v.media.audioMuted&&!v.media.userTalking&&!v.media.bossTalking&&!v.pendingFinal&&!v.busy&&v.lastActivity>0&&v.now-v.lastActivity>=10000&&v.deadline-v.now>=5000;
 }
+
+// Reserve the existing warning/continuation interval for mandatory boundary work.
+export function optionalResponseWindow(v:{now:number;stage:string;target:number;warningSeconds:number;boundaryPending:boolean;continuation:number}){return !v.boundaryPending&&Number.isFinite(v.target)&&v.target-v.now>Math.max(10000,v.continuation+5000,v.stage==="pitch"?v.warningSeconds*1000+v.continuation+2000:0);}
+// Incident-specific conservative ASR ambiguity marker; never silently replace the heard word.
+export function isConsequentialPitchAmbiguity(text:string){return /\b(?:food|meal|dish|cooking)\b/i.test(text)&&/\b(?:proceed|process)\s+(?:a\s+|the\s+)?(?:receipt|recipe)\b/i.test(text)&&!/\b(?:payment receipt|cooking recipe|expense receipt)\b/i.test(text);}
+export function unresolvedPitchRecognition(turns:readonly string[]){let unresolved:string|undefined;for(const t of turns){if(isConsequentialPitchAmbiguity(t))unresolved=t;else if(unresolved&&/\b(?:i mean|i meant|not a|not the|rather than|instead of|it is a|it's a)\b[^.!?]*\b(?:receipt|recipe)\b/i.test(t))unresolved=undefined;}return unresolved;}
+export function preservePitchRecognition(text:string){return "Unconfirmed recognition (meaning not established): "+text;}
