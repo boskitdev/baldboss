@@ -1,42 +1,99 @@
 # BaldBoss
 
-Get roasted before you get funded.
+**Get roasted before you get funded.**
 
-BaldBoss is a configuration-driven AI pitch-evaluation application. The intended meeting runs through Pitch, Roast & Improve, and Verdict with a selected Napster Omniagent. The backend pins a published rubric, computes scores deterministically, and stores private meeting results.
+BaldBoss is an AI-powered pitch evaluation platform built with the Napster API. Present an idea to a virtual Boss, defend your assumptions, refine your proposal, and leave with a structured evaluation report.
 
-## Current release candidate
+[Live application](https://baldboss-boskit.vercel.app/) · [Architecture](ARCHITECTURE.md) · [AI disclosure](AI_DISCLOSURE.md)
 
-The deployed application supports authenticated user history, administrator configuration, evaluation persistence, report export, and explicit report sharing. The evaluation workflow is tested with isolated Neon fixtures. **Real Napster voice, native research, explicit tool invocation and final billing have not yet passed end-to-end acceptance. Signed external QStash delivery has been demonstrated on non-billable probes. Public live admission is disabled.** Do not present fixture data as a genuine live evaluation.
+## Why BaldBoss?
 
-## Development
+Useful feedback is not always agreeable feedback. BaldBoss brings the pressure of a review meeting to founders and anyone developing a product or business concept, combining real-time avatar and voice interaction with configurable evaluation criteria.
 
-Use Node.js 22+, configure server-only names from `.env.example`, and never commit credentials.
+## How it works
+
+| Stage | Experience |
+| --- | --- |
+| **The Pitch** | Present an idea, answer clarifying questions and receive an initial evaluation. |
+| **Roast & Improve** | Challenge assumptions, explore evidence and explicitly accept or reject proposed changes. |
+| **The Verdict** | Reassess the resulting proposal against the same rubric and review the outcome. |
+
+Evaluation is based on versioned criteria and weighted rubrics rather than an arbitrary overall rating from a chatbot. Incomplete assessments retain their coverage and available criterion scores; missing information is not silently converted to zero.
+
+## Product features
+
+- **Live meetings:** Napster-powered conversational avatar, microphone controls, captions and stage-aware evaluation.
+- **Evaluation Studio:** Create and version criteria, configure weighted rubrics, assign agent personas and meeting policies, and manage the Boss catalog.
+- **My Office:** Review account allowance, meeting history, transcripts and evaluation reports.
+- **Reports:** Compare proposals and criterion results, inspect research and accepted contributions, export PDFs and create revocable report-only share links.
+- **Administration:** Manage users, sessions, quota, usage ledger, budget and audit records.
+
+Nico Dramma is the initial Boss configuration, not a dependency of the evaluation engine. Additional Bosses and evaluation frameworks can be configured without changing application source code.
+
+## Napster integration
+
+Napster supplies the conversational avatar, real-time voice interaction and agent tool execution. BaldBoss supplies the meeting lifecycle, rubric context, validated assessment persistence, deterministic scoring, proposal revisions and reporting.
+
+Live development sessions have demonstrated voice interaction, successful assessment tool calls and persisted research findings. Full assessment coverage, successful proposal revision and reliable completion are not guaranteed for every meeting. Live availability depends on the configured access policy and provider credentials.
+
+## Technology
+
+| Layer | Technology |
+| --- | --- |
+| Application | Next.js 16, React 19, TypeScript |
+| UI | Tailwind CSS 4, Lucide |
+| Identity | Clerk |
+| Persistence | Neon PostgreSQL, Drizzle ORM |
+| Conversational AI | Napster Companion SDK 2.0 |
+| Background deadlines | Upstash QStash |
+| Reports | React PDF |
+| Hosting | Vercel |
+| Testing | Vitest |
+
+## Local development
+
+Prerequisites: Node.js 22+, npm, a Neon database, and a Clerk application. Napster and QStash credentials are required for live integration.
 
 ```sh
 npm ci
+cp .env.example .env.local
 npm run dev
-npm run lint
-npm run typecheck
-npm test
-npm run build
 ```
 
-Use an isolated Neon branch for integration tests, with `BALDBOSS_PREVIEW_ISOLATED=1` and `BALDBOSS_RUN_DB_TESTS=1` in an explicit Vercel preview test build. Database migrations and seed are explicit operations, never part of ordinary deploys. Confirm the database target before running:
+Populate the environment file before starting the app. See [environment configuration](.env.example) for the supported names. Keep provider keys, database credentials, signing keys and administrator identifiers on the server.
+
+For a newly provisioned database, explicitly configure the migration environment and verify the target before running:
 
 ```sh
-npm run db:generate
 npm run db:check
 npm run db:migrate
 npm run db:verify
 npm run db:seed
 ```
 
-Seed preserves existing configuration. Do not create fake Bosses or meetings in production. Administrators are provisioned from server-only `ADMIN_USER_IDS`.
+Seed operations preserve existing configuration. Configure a valid Napster agent and published rubric through Evaluation Studio. Administrator access uses the server-side Clerk identity allowlist.
 
-## Controlled integration
+## Verification
 
-Napster credentials, callback secrets, QStash signing keys, and the independently verified worst-case reservation policy are server-only. Configure the selected Boss using its actual Omniagent identity and published rubric. Configure authenticated callbacks and independently verify delayed delivery before any billable connection. The provider hard spending boundary is unverified. Owner-authorized supervised testing is a separate policy with exact identity and Boss binding, a 60-second smoke admission (45-second ordinary stop), a USD 30 cumulative application reserve ceiling, inventory checks and verified closure. Public live admission remains closed. Setting environment variables alone never enables a test. Do not purchase credits or activate public admission in CI.
+```sh
+npm run lint
+npm run typecheck
+npm test
+npm run db:verify:source
+npm run check:exposure
+npm run build
+```
 
-See [Architecture](ARCHITECTURE.md), [AI disclosure](AI_DISCLOSURE.md), and the application privacy and terms disclosures. A license and final release eligibility are pending owner review; no open-source license grant is implied by this README.
+Run database integration tests against a dedicated isolated Neon branch, not the live application database. See the architecture and environment configuration for isolation requirements.
 
-For judging access, confirm provider credential and credit validity through the judging period. A recording is not a substitute for an available runnable demo. Do not publish or submit until the owner approves the license, disclosure and actual live acceptance.
+## Deployment
+
+Deploy with Vercel using the configured environment variables. Ordinary builds do not apply database migrations. Configure authenticated provider callbacks, signed deadline delivery, and the intended live admission policy before enabling billable meetings. Verify provider closure and reconcile usage independently of browser state.
+
+The deployed application may restrict live meetings to authorized accounts. Provider availability, credits and access during evaluation depend on the deployment configuration.
+
+## Project disclosure
+
+BaldBoss was developed for the Napster API Ignite Hackathon with extensive AI-assisted development. See [AI disclosure](AI_DISCLOSURE.md).
+
+No open-source license grant is implied by this repository. See the application's privacy and terms pages for user-facing disclosures.
