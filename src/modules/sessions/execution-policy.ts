@@ -6,7 +6,7 @@ export const PRODUCTION_LIVE_ORIGIN="https://baldboss.vercel.app";
 // It does not create a second quota or financial allocation.
 export function productionLiveMirror(env:NodeJS.ProcessEnv=process.env):boolean{
  if(env.VERCEL_ENV!=="production"||env.BALDBOSS_LIVE_PRODUCTION_MIRROR!=="1"||env.BALDBOSS_PREVIEW_ISOLATED==="1"||env.BALDBOSS_RUN_DB_TESTS==="1"||env.VERCEL_GIT_COMMIT_REF!=="main"||env.VERCEL_GIT_REPO_OWNER!=="boskitdev"||env.VERCEL_GIT_REPO_SLUG!=="baldboss"||env.BALDBOSS_PUBLIC_ORIGIN!==PRODUCTION_LIVE_ORIGIN||env.BALDBOSS_DEADLINE_URL!==STAGING_ORIGIN+"/api/internal/deadline")return false;
- try{return ["ep-long-truth-bb53huab-pooler.c-15.us-east-1.aws.neon.tech","ep-long-truth-bb53huab.c-15.us-east-1.aws.neon.tech"].includes(new URL(env.DATABASE_URL??"").hostname)&&!!env.VERCEL_URL;}catch{return false;}
+ try{return ["ep-long-truth-bb53huab-pooler.c-15.us-east-1.aws.neon.tech","ep-long-truth-bb53huab.c-15.us-east-1.aws.neon.tech"].includes(new URL(env.BALDBOSS_LIVE_DATABASE_URL??"").hostname)&&!!env.VERCEL_URL;}catch{return false;}
 }
 export const STAGING_BOSS="42adc270-2813-4785-a705-e758f44252bd";
 export const STAGING_AGENT="6a571641-715a-4233-a916-fa49ecc9de0b";
