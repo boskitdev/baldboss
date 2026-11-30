@@ -56,4 +56,6 @@ const sql=neon(e.DATABASE_URL);
   if(result.status!==0)throw Error("Staging read-only verification failed: "+args.join(" "));
  }
  if(!state.live_enabled&&state.release===null){const verify=spawnSync(process.execPath,["--conditions=react-server","--import","tsx","scripts/verify-staging-public.ts"],{stdio:"inherit",env:e,timeout:120000});if(verify.status!==0)throw Error("Staging public activation preflight failed");}
+ // Explicit P0 metadata-only synchronization, not admission or Persona mutation.
+ if(state.live_enabled){const handoff=spawnSync(process.execPath,["--conditions=react-server","--import","tsx","scripts/maintain-meeting-runtime.ts","--turn-handoff-only"],{stdio:"inherit",env:e,timeout:120000});if(handoff.status!==0)throw Error("Turn handoff metadata verification failed");}
  console.log("BALDBOSS_READ_ONLY_DEPLOY_VERIFIED");

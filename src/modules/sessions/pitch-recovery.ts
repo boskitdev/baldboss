@@ -11,8 +11,8 @@ export function recoverPitch(input:{candidate?:unknown;brief?:string|null;provid
  const provider=(input.providerTurns??[]).filter(t=>t.role==="user"&&Number.isFinite(t.timestamp)&&t.timestamp*1000>=input.start&&t.timestamp*1000+(Number.isInteger(t.timestamp)?1000:1)<=input.cutoff);const authoritative=build(provider.map(t=>t.text),"provider_pitch_observations");
  const browser=(input.browserTurns??[]).filter(t=>Number.isFinite(t.receivedAt)&&t.receivedAt>=input.start&&t.receivedAt<=input.cutoff);const browserTexts=browser.map(t=>t.text);const late=browser.filter(t=>t.receivedAt>Math.max(0,...provider.map(p=>p.timestamp*1000))&&!provider.some(p=>p.text.trim()===t.text.trim()));
  if(authoritative){if(late.some(t=>isPitchRecoveryTurn(t.text)))return build([...provider.map(t=>t.text),...late.map(t=>t.text)],"owner_browser_observations")??authoritative;return authoritative;}
- const browser=build(browserTexts,"owner_browser_observations");
- if(browser)return browser;
+ const browserRecovery=build(browserTexts,"owner_browser_observations");
+ if(browserRecovery)return browserRecovery;
  const saved=proposalSchema.safeParse(input.candidate);if(saved.success&&hasProposalContent(saved.data))return {proposal:saved.data,source:"saved_candidate",privateCapture:false,turnCount:0};
  const brief=proposalSchema.safeParse({summary:input.brief??"",fields:{}});return brief.success&&hasProposalContent(brief.data)?{proposal:brief.data,source:"initial_brief",privateCapture:false,turnCount:0}:null;
 }
