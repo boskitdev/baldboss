@@ -159,6 +159,18 @@ export async function confirmControlledReady(owner:string,id:string,connectionId
 }
 export async function assertProviderInventoryClear(exceptClosedId?:string){const api=getNapsterReadClient();return verifyClearProviderInventory(page=>api.listSessions(page),exceptClosedId);}
 async function findOrphan(id:string){const api=getNapsterReadClient(),matches:string[]=[];for(let page=0;page<20;page++){const result=await api.listSessions(page);for(const p of result.items)if(p.tags?.baldbossSession===id)matches.push(p.id);if(result.items.length<100){if(matches.length!==1)throw Error("Orphan identity unresolved");return matches[0];}}throw Error("Provider inventory incomplete");}
+// Bound read at existing stage transitions and foreground checks; no polling schedule.
+export async function verifyLiveStageProvider(s:{id:string;userId:string;providerConnectionId:string|null}){
+ if(!s.providerConnectionId)throw Error("Live provider binding missing");
+ const observed=await getNapsterReadClient().getSession(s.providerConnectionId);
+ if(observed.id!==s.providerConnectionId||observed.tags?.baldbossSession!==s.id)throw Error("Provider binding unverified");
+ if(observed.status==="closed"||observed.status==="failed"){
+  console.info("BALDBOSS_STAGE_PROVIDER_CLOSED",JSON.stringify({sessionId:s.id,status:observed.status,closedAt:observed.closedAt??null,closeReason:observed.closeReason?.match(/^[a-zA-Z0-9_-]{1,80}$/)?.[0]??null}));
+  await endControlledSession(s.id,"provider_closed",s.userId);return false;
+ }
+ if(observed.status!=="started")throw Error("Provider liveness unverified");
+ return true;
+}
 export async function endControlledSession(id:string,reason:string,owner?:string,job?:DeadlineJob,stageGuard?:DeadlineJob){
  z.uuid().parse(id);if(job){deadlineJob.parse(job);if(job.tickAt!==undefined)throw Error("Not an absolute deadline job");}
  const claim=await withDatabase(db=>db.transaction(async tx=>{const {s}=await locked(tx,id,owner);if(s.reconciledAt)return null;const p=state(s);if(stageGuard&&(s.status!=="active"||!p.success||p.data.generation!==stageGuard.generation||p.data.deadline!==stageGuard.deadline||stageBoundaryJob(s)?.tickAt!==stageGuard.tickAt))return null;

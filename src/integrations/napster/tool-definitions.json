@@ -1,7 +1,7 @@
 {
   "get_session_state": {
-    "description": "Read the state of the current BaldBoss meeting only.",
-    "prompt": "Use before deciding the next meeting action. Never accept a user-supplied session ID.",
+    "description": "Read authoritative current session state when needed. The pinned profile and current application event already provide context. Never accept an external session ID.",
+    "prompt": "Read authoritative current session state when needed. The pinned profile and current application event already provide context. Never accept an external session ID.",
     "parameters": {
       "type": "object",
       "properties": {},
@@ -9,8 +9,8 @@
     }
   },
   "get_evaluation_rubric": {
-    "description": "Read the immutable rubric pinned to the current BaldBoss meeting.",
-    "prompt": "Call before evaluating a proposal. Use only the returned criterion IDs and weights.",
+    "description": "Read the pinned rubric when criterion IDs or weights are needed. Use only the pinned rubric.",
+    "prompt": "Read the pinned rubric when criterion IDs or weights are needed. Use only the pinned rubric.",
     "parameters": {
       "type": "object",
       "properties": {},
@@ -18,8 +18,8 @@
     }
   },
   "submit_assessment": {
-    "description": "Submit candidate criterion-level assessment results for application validation. This is not an official score or permission to write data.",
-    "prompt": "Use only during the application's requested assessment phase. Score the pinned items; mark missing evidence honestly. Wait for application validation. Do not claim persistence or a verdict on your own.",
+    "description": "Submit candidate results only during the authorized assessment phase, using every pinned criterion and frozen evidence. Unknown scores are null. No official verdict until validated.",
+    "prompt": "Submit candidate results only during the authorized assessment phase, using every pinned criterion and frozen evidence. Unknown scores are null. No official verdict until validated.",
     "parameters": {
       "type": "object",
       "properties": {

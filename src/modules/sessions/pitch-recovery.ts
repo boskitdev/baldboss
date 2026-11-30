@@ -1,7 +1,7 @@
 import {proposalSchema} from "@/modules/evaluation/engine";
-import {isSubstantivePitch,isNonProposalDialogue} from "./voice-orchestration";
-export function isPitchRecoveryTurn(text:string){const v=text.trim();return !isNonProposalDialogue(v)&&(isSubstantivePitch(v)||v.split(/\s+/).length>=2&&!/^(?:hi|hey|hello|good morning|good afternoon|good evening|um|uh|hmm|maybe|yes|no|okay|ok)(?:[ ,]+(?:boss|there|um|uh|maybe|okay|ok|thanks))*[.!?…]*$/i.test(v));}
-export function hasProposalContent(value:{summary:string;fields:Record<string,string>}){return value.summary.split(/\n+/).some(isPitchRecoveryTurn)||Object.values(value.fields).some(v=>v.trim()&&!isNonProposalDialogue(v));}
+import {isSubstantivePitch,isNonProposalDialogue,isAbsenceOfProposal,isAmbiguousPitch} from "./voice-orchestration";
+export function isPitchRecoveryTurn(text:string){return isSubstantivePitch(text);}
+export function hasProposalContent(value:{summary:string;fields:Record<string,string>}){return (!isAbsenceOfProposal(value.summary)&&value.summary.split(/\n+/).some(isPitchRecoveryTurn))||Object.values(value.fields).some(v=>!!v.trim()&&!isNonProposalDialogue(v)&&!isAbsenceOfProposal(v)&&!isAmbiguousPitch(v));}
 type Turn={role:string;text:string;timestamp:number};
 type Observation={text:string;receivedAt:number};
 export type PitchRecovery={proposal:{summary:string;fields:Record<string,string>};source:"provider_pitch_observations"|"saved_candidate"|"owner_browser_observations"|"initial_brief";privateCapture:boolean;turnCount:number};

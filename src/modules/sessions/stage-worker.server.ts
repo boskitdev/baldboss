@@ -10,7 +10,7 @@ import {endingPolicy} from "@/config/ending-policy";
 import {readEndingState} from "./ending-state";
 import {freezePitch,freezeRevision,enterImprovement,enterVerdict,beginPitchCapture,openVerdictDecision,finishChallengeRound,acknowledgePitchWarning,offerPitchExtension} from "./lifecycle.server";
 import {finalizeReport} from "@/modules/reports/report.server";
-import {endControlledSession} from "./connection.server";
+import {endControlledSession,verifyLiveStageProvider} from "./connection.server";
 import {recoverPitch,pitchRecoveryBounds} from "./pitch-recovery";
 import {proposalSchema} from "@/modules/evaluation/engine";
 import {needsPitchCapture} from "./compact-policy";
@@ -29,13 +29,14 @@ export async function runStageWatchdog(job:DeadlineJob){
  if(clock&&timing){if(job.tickAt===Math.ceil(Date.parse(timing.setupDeadlineAt)/1000)){if(s.status==="pending"||s.status==="active"&&!(s.contextState as {activeProtection?:boolean}).activeProtection)await endControlledSession(s.id,"setup_deadline");return;}if(timing.activeDeadlineAt&&job.tickAt===Math.ceil(Date.parse(timing.activeDeadlineAt)/1000)){await endControlledSession(s.id,"active_meeting_deadline");return;}}
  if(!clock&&(s.configSnapshot as {supervisedMode?:string}).supervisedMode==="smoke"&&job.tickAt===job.deadline-15){await endControlledSession(s.id,"supervised_smoke_stop");return;}
  if(s.status==="active"){
+  if(!await verifyLiveStageProvider(s))return;
   const boundary=stageBoundaryJob(s);if(!boundary||boundary.tickAt!==job.tickAt)return;
   const p=reservationPolicy.parse((s.configSnapshot as {reservationPolicy:unknown}).reservationPolicy);
   const reserveAt=activeLimit(s).getTime()-p.finalizationReserveSeconds*1000;
   const now=Date.now(),key="watchdog:"+s.rowVersion;
   const extension=(s.contextState as {extensionDecision?:import("./compact-policy").ExtensionDecision}).extensionDecision;
   if(s.currentStage==="pitch"&&s.processingState==="idle"&&extension?.state==="reserved"&&extension.warningDeadline&&Date.parse(extension.warningDeadline)<=now){try{await acknowledgePitchWarning(s.userId,s.id,s.rowVersion,key,extension.id,"bounded_fallback");}catch{const current=(await db.select().from(sessions).where(eq(sessions.id,s.id)))[0];if(current?.status==="active"&&current.rowVersion===s.rowVersion)await beginPitchCapture(s.userId,s.id,s.rowVersion,key+":capture","other_authorized_recovery",extension.id);}return;}
-  if(s.currentStage==="pitch"&&s.processingState==="idle"&&!extension&&s.stageDeadlineAt&&s.stageDeadlineAt.getTime()>now){const c=s.contextState as {stageTargetAt?:string;pitchBoundaryChecked?:string};const policy=(s.configSnapshot as {meetingPolicy:{optionalTimeStrategy?:string;pitchWarningSeconds:number}}).meetingPolicy;if(policy.optionalTimeStrategy&&c.stageTargetAt&&c.pitchBoundaryChecked!==c.stageTargetAt&&now>=pitchWarningAt(Date.parse(c.stageTargetAt),s.stageDeadlineAt.getTime(),policy.pitchWarningSeconds)){await offerPitchExtension(s.userId,s.id,s.rowVersion,key+":offer");return;}}
+  if(s.currentStage==="pitch"&&s.processingState==="idle"&&!extension&&s.stageDeadlineAt&&s.stageDeadlineAt.getTime()>now){const c=s.contextState as {stageTargetAt?:string;pitchBoundaryChecked?:string};const policy=(s.configSnapshot as {meetingPolicy:{optionalTimeStrategy?:string;pitchWarningSeconds:number}}).meetingPolicy;if(policy.optionalTimeStrategy&&c.stageTargetAt&&c.pitchBoundaryChecked!==c.stageTargetAt&&now>=pitchWarningAt(Date.parse(c.stageTargetAt),s.stageDeadlineAt.getTime(),policy.pitchWarningSeconds)){await offerPitchExtension(s.userId,s.id,s.rowVersion,key+":offer",c.stageTargetAt);return;}}
   if(s.currentStage==="verdict"){
    const e=readEndingState(s.contextState);
    if(e&&endingPolicy(s.configSnapshot)){
