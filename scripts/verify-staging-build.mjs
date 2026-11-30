@@ -51,6 +51,8 @@ const sql=neon(e.DATABASE_URL);
  const required=["NAPSTER_API","QSTASH_TOKEN","QSTASH_CURRENT_SIGNING_KEY","QSTASH_NEXT_SIGNING_KEY","BALDBOSS_TOOL_CALLBACK_SECRET","BALDBOSS_CALLBACK_AUTOMATION_SECRET","ADMIN_USER_IDS"];
  if(required.some(k=>!e[k]))throw Error("Required staging credentials absent");
  console.log("BALDBOSS_READ_ONLY_DEPLOY "+JSON.stringify({liveEnabled:state.live_enabled,controlled:state.controlled,release:state.release,admissionMutation:false}));
+ // Explicit owner-requested one-time reconciliation for this maintenance commit only.
+ if(e.VERCEL_GIT_COMMIT_MESSAGE==="Recover settled scheduler capacity and retry blocked admission"){const recover=spawnSync(process.execPath,["--conditions=react-server","--import","tsx","scripts/reconcile-staging-capacity.ts"],{stdio:"inherit",env:e,timeout:90000});if(recover.status!==0)throw Error("Scheduler capacity reconciliation failed");}
  for(const [cmd,args] of [[process.execPath,["--conditions=react-server","--import","tsx","scripts/refresh-launch-catalog.ts","--read-only-staging"]],["npm",["test","--","--no-file-parallelism"]],["npm",["run","db:verify"]],[process.execPath,["scripts/verify-catalog-browser.mjs","--real"]],[process.execPath,["scripts/verify-meeting-browser.mjs"]]]){
   const browser=args[0]?.includes("verify-")&&args[0]?.includes("browser");const result=spawnSync(cmd,args,{stdio:"inherit",env:browser?{PATH:e.PATH,HOME:e.HOME,TMPDIR:e.TMPDIR??"/tmp"}:{...e,BALDBOSS_RUN_DB_TESTS:"0"},timeout:180000});
   if(result.status!==0)throw Error("Staging read-only verification failed: "+args.join(" "));

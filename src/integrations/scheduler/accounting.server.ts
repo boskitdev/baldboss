@@ -23,21 +23,21 @@ export async function publishAccounted(job:DeadlineJob){
 export async function recordSchedulerCallback(job:DeadlineJob,messageId:string|null,retried:string|null,success=false){if(!stagingDeployment()&&!publicOrigin()||!messageId)return;const n=Number(retried??"0");if(!Number.isInteger(n)||n<0||n>3)return;await mutateScheduler(l=>observeAttempt(l,job,messageId,n+1,Date.now(),success));}
 function origin(){const u=new URL(process.env.QSTASH_URL??"https://qstash.upstash.io");if(u.protocol!=="https:"||!/^qstash(?:-[a-z0-9-]+)?\.upstash\.io$/.test(u.hostname)||u.username||u.password||u.port||u.search||u.hash||u.pathname!=="/")throw Error("Invalid QStash origin");return u.origin;}
 async function request(path:string,method="GET",timeoutMs=10000){const token=process.env.QSTASH_TOKEN;if(!token)throw Error("Scheduler unavailable");return fetch(origin()+path,{method,headers:{Authorization:"Bearer "+token},redirect:"error",cache:"no-store",signal:AbortSignal.timeout(timeoutMs)});}
-export async function reconcileSchedulerOperations(){
+export async function reconcileSchedulerOperations(options:{closedOnly?:boolean;limit?:number}={}){
  if(!stagingDeployment()&&!publicOrigin())throw Error("Scheduler environment unavailable");
  const snapshot=await withDatabase(async db=>{const [g]=await db.select().from(appConfig).where(eq(appConfig.id,"global"));return schedulerLedger(g?.usagePolicy);});
- const pending=Object.values(snapshot.allocations).flatMap(a=>Object.values(a.operations)).filter(o=>!terminal(o.state)).sort((a,b)=>(a.checkedAt??0)-(b.checkedAt??0)).slice(0,3);
+ const pending=Object.values(snapshot.allocations).filter(a=>!options.closedOnly||a.closed).flatMap(a=>Object.values(a.operations)).filter(o=>!terminal(o.state)).sort((a,b)=>(options.closedOnly?Number(!!b.messageId)-Number(!!a.messageId):0)||(a.checkedAt??0)-(b.checkedAt??0)).slice(0,Math.max(1,Math.min(6,options.limit??3)));
  let resolved=0;
- for(const o of pending){
+ await Promise.all(pending.map(async o=>{
   let id=o.messageId;try{
-   if(!id){const response=await request("/v2/logs?label="+encodeURIComponent(schedulerLabel(o.job))+"&label="+encodeURIComponent(legacySchedulerLabel(o.job)));if(!response.ok)continue;const recovered=recoverPublishedId(await response.json());if(!recovered)continue;id=recovered;await mutateScheduler(l=>acknowledge(l,o.job,recovered));}
+   if(!id){const response=await request("/v2/logs?label="+encodeURIComponent(schedulerLabel(o.job))+"&label="+encodeURIComponent(legacySchedulerLabel(o.job)));if(!response.ok)return;const recovered=recoverPublishedId(await response.json());if(!recovered)return;id=recovered;await mutateScheduler(l=>acknowledge(l,o.job,recovered));}
    const [s]=await withDatabase(db=>db.select().from(sessions).where(eq(sessions.id,o.job.sessionId)));
    const currentLive=(s?.contextState as {live?:{generation?:string;scheduleId?:string}}|undefined)?.live;const obsolete=!!s?.reconciledAt||!!(currentLive?.scheduleId&&currentLive.generation!==o.job.generation)||!!(s?.status==="active"&&o.job.tickAt!==undefined&&!currentSchedulerTick(s,o.job));
    if(obsolete&&o.state!=="cancel_requested"){const r=await request("/v2/messages/"+encodeURIComponent(id),"DELETE");if(r.ok||r.status===404)await mutateScheduler(l=>{const a=l.allocations[o.job.sessionId];const current=Object.values(a?.operations??{}).find(x=>x.messageId===id);if(current&&!terminal(current.state))current.state="cancel_requested";});}
-   if(!id)continue;const messageId=id;const response=await request("/v2/logs?messageId="+encodeURIComponent(messageId));if(!response.ok)continue;const evidence=inspectTerminalLogs(await response.json(),messageId);if(!evidence)continue;
+   if(!id)return;const messageId=id;const response=await request("/v2/logs?messageId="+encodeURIComponent(messageId));if(!response.ok)return;const evidence=inspectTerminalLogs(await response.json(),messageId);if(!evidence)return;
    await mutateScheduler(l=>reconcileOperation(l,o.job,messageId,evidence.state,evidence.attempts));resolved++;
   }catch{/* keep uncertain capacity; no republish or cancellation credit */}finally{try{await mutateScheduler(l=>{const current=l.allocations[o.job.sessionId]?.operations[operationKey(o.job)];if(current&&!terminal(current.state))current.checkedAt=Date.now();});}catch{/* preserve reservation */}}
- }
+ }));
  return {checked:pending.length,resolved};
 }
 
