@@ -1,3 +1,5 @@
 import {expect,it} from "vitest";
-import {trialHoldDeadline} from "@/modules/sessions/timing-trial";
+import {trialHoldDeadline,trialMeetingPolicy} from "@/modules/sessions/timing-trial";
 it("borrows time only near the current boundary and never from the protected tail",()=>{const v={now:100000,deadline:106000,activeEnd:250000,tailSeconds:120,count:0};expect(trialHoldDeadline(v)).toBe(121000);expect(trialHoldDeadline({...v,activeEnd:230000})).toBe(110000);expect(trialHoldDeadline({...v,activeEnd:225000})).toBeNull();expect(trialHoldDeadline({...v,count:2})).toBeNull();expect(trialHoldDeadline({...v,now:90000})).toBeNull();expect(trialHoldDeadline({...v,now:106000})).toBeNull();});
+
+it("keeps one explicit bounded pitch offer in the preview timing policy",()=>{const p=trialMeetingPolicy({pitchSeconds:45,improvementSeconds:60,verdictSeconds:15,assessmentTargetSeconds:15,assessmentHardTimeoutSeconds:30,pitchExtensionSeconds:60,pitchMaxExtensions:3,endingPolicy:{maxChallenges:3,protectOneChallenge:true}});expect(p.pitchSeconds).toBe(75);expect(p.pitchMaxExtensions).toBe(1);expect(p.pitchExtensionSeconds).toBe(30);expect(p.endingPolicy.protectOneChallenge).toBe(false);});

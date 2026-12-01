@@ -13,7 +13,7 @@ export function runtimeStageActions(snapshot:unknown,stage:string,processing:str
  const attempt=(context as {researchAttempts?:Record<string,{deadline:number}>}|null)?.researchAttempts?.[stage];const research=p?.boss?.research?.enabled===true&&plan.stages[stageKey(stage,processing,capture)].researchCheckpoint?.requirement!=="disabled"&&(!attempt||Date.now()<attempt.deadline);
  const key=stageKey(stage,processing,capture);
  const base=[...platformActions[key],...optionalActions[key]].filter(a=>stageOptionalActionAllowed(snapshot,stage,processing,a,capture));
- const allowed=base.filter(a=>!(a==="record_evidence"&&!research||a==="resolve_change"&&p?.meetingPolicy?.allowVoiceDraftChanges!==true||a==="request_stage_extension"&&p?.meetingPolicy?.pitchMaxExtensions===0));
+ const allowed=base.filter(a=>!(a==="record_evidence"&&!research||a==="resolve_change"&&p?.meetingPolicy?.allowVoiceDraftChanges!==true||a==="request_stage_extension"&&(p?.meetingPolicy?.pitchMaxExtensions===0||(snapshot as {timingTrial?:string})?.timingTrial==="bounded-turn-v2")));
  if(stage==="pitch"&&processing==="idle"&&ctx?.extensionDecision){
   // Already acquired evidence can be recorded while the spoken offer is pending,
   // but once the decision is displayed only state/rubric reads are permitted.

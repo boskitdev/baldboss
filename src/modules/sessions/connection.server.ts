@@ -131,7 +131,8 @@ export async function confirmControlledReady(owner:string,id:string,connectionId
    const stop={sessionId:id,generation:live.data.generation,deadline:live.data.deadline,tickAt:Math.ceil(deadline/1000)};
    const policy=meetingPolicySchema.parse((s.configSnapshot as {meetingPolicy:unknown}).meetingPolicy),reserve=reservationPolicy.parse((s.configSnapshot as {reservationPolicy:unknown}).reservationPolicy).finalizationReserveSeconds*1000;
    const grace=pinnedSpeechGrace(s.configSnapshot),mandatory=reserve/1000+pitchCaptureAllowance(policy)+policy.improvementSeconds+policy.verdictSeconds+2*policy.assessmentHardTimeoutSeconds+(policy.endingPolicy?.enabled?policy.endingPolicy.decisionSeconds:0)+2*grace;
-   const stageDeadlineAt=isSmoke(s.configSnapshot)?new Date(deadline):new Date(grace?protectedSpeechDeadline(Date.parse(proposed.activeStartAt!),policy.pitchSeconds,grace,deadline,mandatory):Math.min(deadline-reserve,Date.parse(proposed.activeStartAt!)+policy.pitchSeconds*1000));
+   const turnGrace=(s.configSnapshot as {timingTrial?:string}).timingTrial==="bounded-turn-v2"?30:grace;
+   const stageDeadlineAt=isSmoke(s.configSnapshot)?new Date(deadline):new Date(turnGrace?protectedSpeechDeadline(Date.parse(proposed.activeStartAt!),policy.pitchSeconds,turnGrace,deadline,mandatory):Math.min(deadline-reserve,Date.parse(proposed.activeStartAt!)+policy.pitchSeconds*1000));
    const ctx={...s.contextState as object,readyClaim:proposed.activeStartAt,readyStageDeadlineAt:stageDeadlineAt.toISOString(),stageTargetAt:new Date(Math.min(stageDeadlineAt.getTime(),Date.parse(proposed.activeStartAt!)+policy.pitchSeconds*1000)).toISOString()};
    const stage=stageBoundaryJob({...s,status:"active",stageDeadlineAt,contextState:{...ctx,meetingTiming:proposed}});
    await tx.update(sessions).set({contextState:ctx,rowVersion:s.rowVersion+1}).where(eq(sessions.id,id));

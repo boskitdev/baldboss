@@ -44,7 +44,7 @@ export async function runStageWatchdog(job:DeadlineJob){
     if(e.phase==="reassessment"){const [a]=await db.select().from(assessments).where(and(eq(assessments.sessionId,s.id),eq(assessments.phase,"final"))).orderBy(desc(assessments.revisionNo)).limit(1);const revised=!!e.challenge&&a?.revisionNo===e.challenge.baseRevision+1;if(revised||Date.parse(e.deadline)<=now){try{await finishChallengeRound(s.userId,s.id,s.rowVersion,key,revised);}catch{await endControlledSession(s.id,"verdict_deadline",undefined,undefined,job); }return;}}
     else if(Date.parse(e.deadline)<=now){if(e.phase==="conclusion"){try{await openVerdictDecision(s.userId,s.id,s.rowVersion,key,e.id,"bounded_fallback");}catch{await endControlledSession(s.id,"verdict_deadline",undefined,undefined,job);}return;}
     if(e.phase==="challenge"){try{await finishChallengeRound(s.userId,s.id,s.rowVersion,key,false);}catch{await endControlledSession(s.id,"verdict_deadline",undefined,undefined,job);}return;}
-    await endControlledSession(s.id,"verdict_deadline",undefined,undefined,job);return;}
+    await endControlledSession(s.id,(s.contextState as {verdictFinishPendingAt?:string}).verdictFinishPendingAt?"verdict_voice_finished":"verdict_deadline",undefined,undefined,job);return;}
     return;
    }
    if(s.stageDeadlineAt&&s.stageDeadlineAt.getTime()<=now){await endControlledSession(s.id,"verdict_deadline",undefined,undefined,job);return;}
