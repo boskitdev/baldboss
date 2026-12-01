@@ -2,6 +2,7 @@ import {toolRegistry} from "@/integrations/napster/tool-contracts";
 import {stageKeys,platformActions,type StagePlan} from "@/config/stage-plan";
 export type BossToolName=keyof typeof toolRegistry;
 export const toolDescriptions:Record<BossToolName,{title:string;description:string;condition?:string}>={
+ set_session_title:{title:"Set session title",description:"Persist a concise description of the identified idea, without a new response."},
  get_session_state:{title:"Read meeting state",description:"Read current round, deadlines, captured context, evidence, assessments and working changes."},
  get_evaluation_rubric:{title:"Read evaluation rubric",description:"Read the exact pinned criteria, weights, scoring anchors and evidence rules."},
  update_context:{title:"Collect context",description:"Save relevant information or mark a rubric context field missing, unknown, not applicable or researching.",condition:"Active conversation; known rubric context field."},
