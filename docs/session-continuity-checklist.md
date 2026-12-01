@@ -13,3 +13,6 @@ Base: 46fcdb3045e1117f7e70de6b774cc551083dc2aa (verified staging).
 - [ ] Staging rollout and alias verification.
 
 No production provider mutation or live config edits authorized before validation. No schema migration. Native search invocation and execution visibility are not guaranteed by a prompt. Retain old historical reports and session titles.
+
+## Validation round 1
+Candidate 6202fba: new title/context/checkpoint unit tests passed. Existing full isolated regression: 349 passed, 4 failed (three obsolete tool count/definition expectations, one malformed stage plan fail-closed regression). Corrected; retest required. New branch preview failed provisioning before build; use existing product-completion preview resources with the candidate SHA, not the live alias. Provider registration remains unapplied.

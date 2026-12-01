@@ -76,7 +76,7 @@ export async function activateIsolatedFixture(owner:string,id:string){
  if(process.env.VERCEL_ENV!=="preview"||process.env.BALDBOSS_PREVIEW_ISOLATED!=="1"||process.env.BALDBOSS_RUN_DB_TESTS!=="1")throw Error("Isolated test required");
  return withDatabase(db=>db.transaction(async tx=>{const [s]=await tx.select().from(sessions).where(and(eq(sessions.id,id),eq(sessions.userId,owner))).for("update");if(!s||s.status!=="pending"||snapshot(s).providerMode!=="isolated-test")throw Error("Fixture unavailable");return event(tx,s,"fixture-activate","stage_entered",{status:"active",startedAt:new Date(),stageDeadlineAt:deadline(s,snapshot(s).meetingPolicy.pitchSeconds)});}));
 }
-async function gateResearch(tx:Tx,s:Session,key:string,options:{request:boolean;forceBoundary?:boolean;candidate?:unknown}){
+async function gateResearch(tx:Tx,s:Session,_key:string,options:{request:boolean;forceBoundary?:boolean;candidate?:unknown}){
  const p=checkpointPolicy(s.configSnapshot,s.currentStage);if(!p||p.requirement!=="required")return null;
  const findings=await tx.select({stage:researchFindings.stage,sourceUrl:researchFindings.sourceUrl,relatedRubricItemIds:researchFindings.relatedRubricItemIds}).from(researchFindings).where(eq(researchFindings.sessionId,s.id));const changed=s.currentStage==="improvement"&&(await tx.select({id:contributions.id}).from(contributions).where(and(eq(contributions.sessionId,s.id),eq(contributions.status,"accepted"))).limit(1)).length>0;
  const now=Date.now(),hard=options.forceBoundary?now:Math.min(s.stageDeadlineAt?.getTime()??now,activeLimit(s).getTime()-snapshot(s).reservationPolicy.finalizationReserveSeconds*1000);
