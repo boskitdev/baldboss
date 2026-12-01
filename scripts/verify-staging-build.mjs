@@ -41,6 +41,7 @@ if(e.VERCEL_ENV==="production"){
  process.exit(0);
 }
 
+if(e.VERCEL_ENV==="preview"&&e.VERCEL_GIT_COMMIT_REF==="session-continuity-candidate"){for(const [cmd,args] of [["npm",["run","lint"]],["npm",["run","typecheck"]],["npm",["test","--","--no-file-parallelism"]],[process.execPath,["scripts/verify-meeting-browser.mjs"]]]){const run=spawnSync(cmd,args,{stdio:"inherit",env:{...e,BALDBOSS_RUN_DB_TESTS:"0",BALDBOSS_LIVE_STAGING:"0"},timeout:180000});if(run.status!==0)throw Error("Continuity candidate validation failed: "+args.join(" "));}console.log("BALDBOSS_CONTINUITY_CANDIDATE_CHECKS verified no_provider_mutations");process.exit(0);}
 if(e.VERCEL_ENV!=="preview"||e.VERCEL_GIT_COMMIT_REF!=="live-hardening"||e.BALDBOSS_LIVE_STAGING!=="1")process.exit(0);
 if(e.VERCEL_GIT_REPO_OWNER!=="boskitdev"||e.VERCEL_GIT_REPO_SLUG!=="baldboss"||e.VERCEL_BRANCH_URL!=="baldboss-git-live-hardening-boskit.vercel.app"||e.BALDBOSS_PREVIEW_ISOLATED!=="1"||e.BALDBOSS_DEADLINE_URL!=="https://baldboss-git-live-hardening-boskit.vercel.app/api/internal/deadline")throw Error("Invalid staging metadata");
 const db=new URL(e.DATABASE_URL??"");if(!["ep-long-truth-bb53huab-pooler.c-15.us-east-1.aws.neon.tech","ep-long-truth-bb53huab.c-15.us-east-1.aws.neon.tech"].includes(db.hostname))throw Error("Unexpected database");

@@ -9,7 +9,7 @@ export function runtimeStageActions(snapshot:unknown,stage:string,processing:str
  const capture=ctx?.pitchCapturePending===true&&stage==="pitch"&&processing==="initial_assessment";
  const p=(snapshot as {meetingPolicy?:{allowVoiceDraftChanges?:boolean;pitchMaxExtensions?:number};boss?:{research?:{enabled?:boolean}}});
  const e=readEndingState(context),ep=endingPolicy(snapshot);
- const research=p?.boss?.research?.enabled===true&&pinnedStagePlan(snapshot).stages[stageKey(stage,processing,capture)].researchCheckpoint?.requirement!=="disabled";
+ const attempt=(context as {researchAttempts?:Record<string,{deadline:number}>}|null)?.researchAttempts?.[stage];const research=p?.boss?.research?.enabled===true&&pinnedStagePlan(snapshot).stages[stageKey(stage,processing,capture)].researchCheckpoint?.requirement!=="disabled"&&(!attempt||Date.now()<attempt.deadline);
  const key=stageKey(stage,processing,capture);
  const base=[...platformActions[key],...optionalActions[key]].filter(a=>stageOptionalActionAllowed(snapshot,stage,processing,a,capture));
  const allowed=base.filter(a=>!(a==="record_evidence"&&!research||a==="resolve_change"&&p?.meetingPolicy?.allowVoiceDraftChanges!==true||a==="request_stage_extension"&&p?.meetingPolicy?.pitchMaxExtensions===0));

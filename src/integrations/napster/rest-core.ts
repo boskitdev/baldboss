@@ -34,6 +34,8 @@ export function createNapsterReadClient(key:string,transport:typeof fetch=fetch)
   getSessionHistory:async(id:string,maxMs=240000)=>normalizeHistoryItems(await getSessionItems(id,maxMs)),
   // No automatic retry of non-idempotent creation.
   createConnection:async(agentId:string,sessionId:string,profile:Record<string,unknown>)=>parse(connectionSchema,await request("/public/agents/"+encodeURIComponent(providerId.parse(agentId))+"/connections","POST",{channelType:"webrtc",modality:"video",tags:{baldbossSession:z.uuid().parse(sessionId)},externalClientProfile:profile})),
+  listFunctions:async(pageIndex=0)=>request("/public/functions?pageSize=100&pageIndex="+pageIndex),
+  createFunction:async(input:unknown)=>request("/public/functions","POST",input),
   getFunction:async(id:string)=>parse(z.object({id:providerId,data:z.object({name:z.string(),description:z.string(),parameters:z.unknown()}).passthrough(),flow:z.enum(["implicit","explicit"]),prompt:z.string().nullable().optional(),url:z.string().nullable().optional(),headers:z.record(z.string(),z.string()).nullable().optional(),receiveMessages:z.boolean().optional()}).passthrough(),await request("/public/functions/"+encodeURIComponent(providerId.parse(id)))),
   putFunction:async(id:string,input:unknown)=>request("/public/functions/"+encodeURIComponent(providerId.parse(id)),"PUT",input),
   listSessions:async(pageIndex=0)=>parse(z.object({items:z.array(sessionSchema),totalCount:z.number().int().nonnegative().optional()}),await request("/public/sessions?pageSize=100&pageIndex="+z.number().int().min(0).max(100).parse(pageIndex))),
