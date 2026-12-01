@@ -89,8 +89,8 @@
     }
   },
   "set_session_title": {
-    "description": "Set a concise descriptive session title in the configured meeting language when the founder's actual idea is sufficiently clear. Silent operation. Do not title greetings or unidentified ideas. Refine only after a material correction. No session ID.",
-    "prompt": "Set a concise descriptive session title in the configured meeting language when the founder's actual idea is sufficiently clear. Silent operation. Do not title greetings or unidentified ideas. Refine only after a material correction. No session ID.",
+    "description": "Persist a concise descriptive title for the identified proposal. Call on the first eligible completed founder turn, before the next substantive reply.",
+    "prompt": "TITLE — required silent operation on the first eligible completed founder turn: if the founder has described an identifiable product, service, or business idea and no session title is saved, call set_session_title before your next substantive reply or any research, transition, or assessment tool. A single clear statement is sufficient; do not wait for complete rubric coverage, customer validation, or the end of Pitch. Use a concise descriptive title in the meeting language, not a personal name or greeting. Do not announce the call. If rejected because the observation is not available yet, try again on the next eligible native turn. Refine only after a material correction. Do not pass a session ID.",
     "parameters": {
       "type": "object",
       "properties": {
