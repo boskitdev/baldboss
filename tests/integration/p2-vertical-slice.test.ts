@@ -61,7 +61,9 @@ it.skipIf(!isolated)("isolated real Neon studio -> reservation -> pitch -> asses
  await expect(extendPitch(owner.id,s.id,s.rowVersion,"extension-3")).rejects.toThrow("Insufficient finalization reserve");
  await expect(executeBoundTool({ownerId:owner.id,sessionId:s.id,connectionId:"forged"},"get_session_state",{},s.rowVersion,"x")).rejects.toThrow("Untrusted or stale provider binding");
  const binding={ownerId:owner.id,sessionId:s.id,connectionId:"fixture-connection-"+tag};await db.update(sessions).set({providerConnectionId:binding.connectionId}).where(eq(sessions.id,s.id));
- expect(await executeBoundTool(binding,"get_session_state",{},s.rowVersion,"state")).toMatchObject({stage:"pitch"});
+ expect(await executeBoundTool(binding,"get_session_state",{},s.rowVersion,"state")).toMatchObject({stage:"pitch",sessionTitle:null});
+ await expect(executeBoundTool({...binding,ownerId:other.id},"set_session_title",{title:"Synthetic product"},s.rowVersion,"foreign-title")).rejects.toThrow();
+ expect(await executeBoundTool(binding,"set_session_title",{title:"Synthetic product"},s.rowVersion,"title")).toEqual({accepted:true,sessionTitle:"Synthetic product"});s=(await db.select().from(sessions).where(eq(sessions.id,s.id)))[0];expect(s.title).toBe("Synthetic product");expect(await executeBoundTool(binding,"set_session_title",{title:"Synthetic product"},s.rowVersion,"title")).toEqual({accepted:true,sessionTitle:"Synthetic product"});
  await expect(executeBoundTool(binding,"resolve_change",{contributionId:randomUUID(),decision:"accepted"},s.rowVersion,"denied")).rejects.toThrow("Explicit user action required");
  s=await appendFinalTranscript(owner.id,s.id,s.rowVersion,"transcript",binding.connectionId,{speaker:"user",stage:"pitch",content:"Synthetic transcript",providerEventId:"fixture-event-"+tag,interrupted:false,lateArrival:false});
  await expect(appendFinalTranscript(owner.id,s.id,s.rowVersion,"transcript-retry",binding.connectionId,{speaker:"user",stage:"pitch",content:"Synthetic transcript",providerEventId:"fixture-event-"+tag,interrupted:false,lateArrival:false})).rejects.toThrow("Duplicate event");
@@ -79,12 +81,12 @@ it.skipIf(!isolated)("isolated real Neon studio -> reservation -> pitch -> asses
  await expect(resolveUserChange(other.id,s.id,change.session.rowVersion,"forged-accept",change.contribution.id,"accepted")).rejects.toThrow();s=await resolveUserChange(owner.id,s.id,change.session.rowVersion,"accept",change.contribution.id,"accepted");await expect(resolveUserChange(owner.id,s.id,s.rowVersion,"duplicate-accept",change.contribution.id,"accepted")).rejects.toThrow();
  s=await freezeRevision(owner.id,s.id,s.rowVersion,"revise");
  const final=await persistAssessment(owner.id,s.id,s.rowVersion,assessment("final",[70,50]));expect(final.score).toBe(56);
- const report=await finalizeReport(owner.id,s.id);expect((report.snapshot as {contributions:unknown[]}).contributions).toEqual([{field:"price",before:"10",after:"20",origin:"boss",kind:"revision"}]);expect(report.status).toBe("complete");expect((report.snapshot as {comparison:{delta:number}}).comparison.delta).toBe(-10);
+ const report=await finalizeReport(owner.id,s.id);expect((report.snapshot as {contributions:unknown[]}).contributions).toEqual([{field:"price",before:"10",after:"20",origin:"boss",kind:"revision"}]);expect(report.status).toBe("complete");expect((report.snapshot as {sessionTitle?:string}).sessionTitle).toBe("Synthetic product");expect((report.snapshot as {comparison:{delta:number}}).comparison.delta).toBe(-10);
  expect((await finalizeReport(owner.id,s.id)).id).toBe(report.id);await expect(finalizeReport(other.id,s.id)).rejects.toThrow();
  s=await enterVerdict(owner.id,s.id,s.rowVersion+1,"verdict");s=await markEnding(owner.id,s.id,s.rowVersion,"end");
  await expect(settleIsolatedFixture(owner.id,s.id,{seconds:0,cost:0n,closureConfirmed:false})).rejects.toThrow("Closure unresolved");
  const [before]=await db.select().from(sessions).where(eq(sessions.id,s.id));expect(before.reservedSeconds).toBe(180);
- const done=await settleIsolatedFixture(owner.id,s.id,{seconds:200,cost:200000n,closureConfirmed:true});expect(done.consumedSeconds).toBe(200);
+ const done=await settleIsolatedFixture(owner.id,s.id,{seconds:200,cost:200000n,closureConfirmed:true});expect(done.consumedSeconds).toBe(200);expect(done.title).toBe("Synthetic product");
  expect((await settleIsolatedFixture(owner.id,s.id,{seconds:200,cost:200000n,closureConfirmed:true})).id).toBe(done.id);
  const [user]=await db.select().from(users).where(eq(users.id,owner.id));expect(user.reservedSeconds).toBe(0);expect(user.chargedSeconds).toBe(200);
  const ledger=await db.select().from(usageLedger).where(eq(usageLedger.sessionId,s.id));expect(ledger).toHaveLength(3);
