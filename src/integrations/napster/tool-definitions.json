@@ -87,5 +87,22 @@
         "items"
       ]
     }
+  },
+  "set_session_title": {
+    "description": "Set a concise descriptive session title in the configured meeting language when the founder's actual idea is sufficiently clear. Silent operation. Do not title greetings or unidentified ideas. Refine only after a material correction. No session ID.",
+    "prompt": "Set a concise descriptive session title in the configured meeting language when the founder's actual idea is sufficiently clear. Silent operation. Do not title greetings or unidentified ideas. Refine only after a material correction. No session ID.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 100
+        }
+      },
+      "required": [
+        "title"
+      ]
+    }
   }
 }
