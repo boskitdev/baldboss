@@ -12,6 +12,7 @@ import {newClock,pendingAdmissionDeadline} from "./meeting-clock";
 import {schedulerLedger,reserveScheduler} from "@/integrations/scheduler/accounting";
 import {schedulerCeiling} from "@/integrations/scheduler/accounting.server";
 import {publicReleaseReady,publicReservation} from "./public-execution";
+import {productionLiveMirror} from "./execution-policy";
 import {trialMeetingPolicy} from "./timing-trial";
 const inputSchema=z.object({bossId:z.uuid(),admissionKey:z.string().min(16).max(128),brief:z.string().max(16000).optional()}).strict();
 function isolated(){return process.env.VERCEL_ENV==="preview"&&process.env.BALDBOSS_PREVIEW_ISOLATED==="1"&&process.env.BALDBOSS_RUN_DB_TESTS==="1";}
@@ -39,7 +40,7 @@ async function reserve(ownerId:string,input:unknown,policy:ReservationPolicy|nul
  const {rubric}=await loadAssignedRubric(tx,b.rubricVersionId);
  const baseSnapshot=buildBossSnapshot(b,rubric,g.meetingPolicy);
  const actualPolicy=supervised?activeReservation(supervised.mode,process.env.BALDBOSS_TEST_RESERVATION_POLICY,baseSnapshot.meetingPolicy):publicLive?publicReservation(baseSnapshot.meetingPolicy):reservationPolicy.parse(policy);
- const timingTrial=publicLive&&process.env.VERCEL_ENV==="preview"&&process.env.VERCEL_GIT_COMMIT_REF==="live-hardening"&&actualPolicy.reserveSeconds>=390;
+ const timingTrial=publicLive&&(productionLiveMirror()||process.env.VERCEL_ENV==="preview"&&process.env.VERCEL_GIT_COMMIT_REF==="live-hardening")&&actualPolicy.reserveSeconds>=390;
  const meetingPolicy=timingTrial?trialMeetingPolicy(baseSnapshot.meetingPolicy):baseSnapshot.meetingPolicy;
  const duration=supervised?.mode==="evaluation"||publicLive?assertDurationCompatible(meetingPolicy,actualPolicy):null;
  const [n]=await tx.select({value:count()}).from(sessions).where(inArray(sessions.status,[...unfinishedStatuses]));

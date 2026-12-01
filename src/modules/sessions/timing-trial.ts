@@ -1,4 +1,4 @@
-// Only new live-hardening admissions pin this policy. Existing reservations remain unchanged.
+// New authorized live-hardening and production mirror admissions may pin this policy. Existing reservations remain unchanged.
 export function trialMeetingPolicy<T extends {pitchSeconds:number;improvementSeconds:number;verdictSeconds:number;assessmentTargetSeconds:number;assessmentHardTimeoutSeconds:number;pitchMaxExtensions:number;pitchExtensionSeconds:number;extensionOfferSeconds?:number;extensionDecisionSeconds?:number;endingPolicy:{protectOneChallenge?:boolean;maxChallenges:number}}>(p:T):T{
  return {...p,pitchSeconds:75,improvementSeconds:90,verdictSeconds:25,assessmentTargetSeconds:20,assessmentHardTimeoutSeconds:45,pitchMaxExtensions:1,pitchExtensionSeconds:30,extensionOfferSeconds:25,extensionDecisionSeconds:15,endingPolicy:{...p.endingPolicy,protectOneChallenge:false,maxChallenges:Math.min(1,p.endingPolicy.maxChallenges)}};
 }
