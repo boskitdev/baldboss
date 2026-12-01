@@ -1,5 +1,5 @@
 // Only new live-hardening admissions pin this policy. Existing reservations remain unchanged.
-export function trialMeetingPolicy<T extends {pitchSeconds:number;improvementSeconds:number;verdictSeconds:number;assessmentTargetSeconds:number;assessmentHardTimeoutSeconds:number;pitchMaxExtensions:number;endingPolicy:{protectOneChallenge:boolean;maxChallenges:number}}>(p:T):T{
+export function trialMeetingPolicy<T extends {pitchSeconds:number;improvementSeconds:number;verdictSeconds:number;assessmentTargetSeconds:number;assessmentHardTimeoutSeconds:number;pitchMaxExtensions:number;endingPolicy:{protectOneChallenge?:boolean;maxChallenges:number}}>(p:T):T{
  return {...p,pitchSeconds:75,improvementSeconds:90,verdictSeconds:25,assessmentTargetSeconds:20,assessmentHardTimeoutSeconds:45,pitchMaxExtensions:0,endingPolicy:{...p.endingPolicy,protectOneChallenge:false,maxChallenges:Math.min(1,p.endingPolicy.maxChallenges)}};
 }
 export function trialHoldDeadline(v:{now:number;deadline:number;activeEnd:number;tailSeconds:number;count:number}):number|null{
