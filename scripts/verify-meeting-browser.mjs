@@ -163,4 +163,13 @@ try{
   console.log("BALDBOSS_STUDIO_BROWSER_VERIFIED "+JSON.stringify({width,height,registryVisible:true,editableBehavior:true,overflow:saved.overflow,screenshotSha256:createHash("sha256").update(screenshot).digest("hex")}));
   await page.close();
  }
+ const reportBundle=await build({entryPoints:["tests/browser/report-layout-fixture.tsx"],bundle:true,write:false,format:"iife",jsx:"automatic",define:{"process.env.NODE_ENV":'"production"'},plugins:[{name:"report-fixture-no-network",setup(b){b.onResolve({filter:/^next\/navigation$/},()=>({path:"router",namespace:"report-fixture"}));b.onResolve({filter:/meetings\/share-actions$/},()=>({path:"actions",namespace:"report-fixture"}));b.onLoad({filter:/.*/,namespace:"report-fixture"},a=>({contents:a.path==="router"?"export function useRouter(){return {refresh(){}}}":"export async function createShare(){return 'fixture'};export async function revokeShare(){}",loader:"js"}));}}]});
+ for(const [width,height] of [[1280,800],[390,844]]){
+  const page=await browser.newPage();await page.setViewport({width,height});const errors=[];page.on("pageerror",e=>errors.push(e.message));const js=reportBundle.outputFiles[0].text.replace(/<\/script/gi,"<\\/script");
+  await page.setContent('<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><style>'+css+'</style></head><body><div id="root"></div><script>'+js+'</script></body></html>');
+  await page.waitForSelector("table tbody tr");
+  const result=await page.evaluate(()=>{const headers=[...document.querySelectorAll("thead th")],rect=e=>e.getBoundingClientRect(),textRect=e=>{const r=document.createRange();r.selectNodeContents(e);return r.getBoundingClientRect();};const select=document.querySelector("select"),button=[...document.querySelectorAll("button")].find(e=>e.textContent==="Create link");return {gap:textRect(headers[3]).left-textRect(headers[2]).right,headerCount:headers.length,selectHeight:rect(select).height,buttonHeight:rect(button).height,sameRow:Math.abs(rect(select).top-rect(button).top)<1,overflow:document.documentElement.scrollWidth-innerWidth,disabled:button.disabled};});
+  if(result.headerCount!==4||result.gap<8||Math.abs(result.selectHeight-32)>1||Math.abs(result.buttonHeight-32)>1||width>=768&&!result.sameRow||result.overflow>1||!result.disabled||errors.length)throw Error("Report layout regression "+JSON.stringify({width,result,errors}));
+  console.log("BALDBOSS_REPORT_LAYOUT_VERIFIED "+JSON.stringify({width,height,...result}));await page.close();
+ }
 }finally{await browser?.close();rmSync(tmp,{recursive:true,force:true});}
