@@ -13,7 +13,7 @@ async function main(){
  if(!g||!stagingHandoffVerified(g.usagePolicy)||g.publicReservedMicrousd!==0n||g.reserveReservedMicrousd!==0n||(await db.select({id:sessions.id}).from(sessions).where(isNull(sessions.reconciledAt)).limit(1)).length)throw Error("Settled staging required");
  await verifyClearProviderInventory(api.listSessions);
  const published=await db.select().from(bosses).where(eq(bosses.status,"published"));if(!published.length)throw Error("No published Bosses");
- const agents=await Promise.all(published.map(b=>api.getAgent(b.napsterAgentId))),route=STAGING_ORIGIN+"/api/internal/provider-tool",headers={"x-baldboss-tool-secret":process.env.BALDBOSS_TOOL_CALLBACK_SECRET,"x-vercel-protection-bypass":process.env.BALDBOSS_CALLBACK_AUTOMATION_SECRET"};
+ const agents=await Promise.all(published.map(b=>api.getAgent(b.napsterAgentId))),route=STAGING_ORIGIN+"/api/internal/provider-tool",headers={"x-baldboss-tool-secret":process.env.BALDBOSS_TOOL_CALLBACK_SECRET,"x-vercel-protection-bypass":process.env.BALDBOSS_CALLBACK_AUTOMATION_SECRET};
  if(!headers["x-baldboss-tool-secret"]||!headers["x-vercel-protection-bypass"])throw Error("Callback secrets missing");
  const expected=Object.keys(toolRegistry).filter(n=>n!=="set_session_title").sort(),def=definitions.set_session_title;
  for(const a of agents){const fns=await Promise.all((a.functions??[]).map(id=>api.getFunction(id)));if(stable(fns.filter(f=>f.data.name!=="set_session_title").map(f=>f.data.name).sort())!==stable(expected)||fns.some(f=>f.flow!=="explicit"||f.url!==route||f.headers?.["x-baldboss-tool-secret"]!==headers["x-baldboss-tool-secret"]||f.headers?.["x-vercel-protection-bypass"]!==headers["x-vercel-protection-bypass"]))throw Error("Existing callback inventory mismatch");}
