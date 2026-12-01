@@ -153,7 +153,7 @@ try{
   if(cursors.button!=="pointer"||cursors.select!=="pointer"||cursors.summary!=="pointer"||cursors.disabled!=="not-allowed")throw Error("Shared cursor regression "+JSON.stringify(cursors));
   await page.evaluate(()=>{const summary=[...document.querySelectorAll("summary")].find(e=>e.textContent?.startsWith("Tools & Capabilities"));summary.parentElement.open=true;});
   await page.evaluate(()=>[...document.querySelectorAll("button")].find(e=>e.textContent==="Check provider tools").click());
-  await page.waitForFunction(()=>document.body.innerText.includes("Provider readback: 1/11"));
+  await page.waitForFunction(()=>document.body.innerText.includes("Provider readback: 1/12"));
   console.log("BALDBOSS_TOOLS_CURSOR_BROWSER "+JSON.stringify({width,height,cursors,readbackRendered:true}));
   await page.evaluate(()=>{const d=[...document.querySelectorAll("#edit details")].find(e=>e.querySelector("summary")?.textContent==="The Pitch");if(!d)throw Error("Pitch editor missing");d.open=true;});
   const edit=await page.evaluate(()=>{const label=[...document.querySelectorAll("#edit label")].find(e=>e.textContent?.startsWith("Conversation instructions"));const field=label?.querySelector("textarea");if(!field)throw Error("Behavior editor missing");field.setAttribute("data-test","behavior");return field.value;});
