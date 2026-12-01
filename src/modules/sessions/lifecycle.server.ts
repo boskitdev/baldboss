@@ -1,4 +1,5 @@
 import {finalizedAssessmentCanAdvance} from "./assessment-transition";
+import {trialHoldDeadline} from "./timing-trial";
 import {captureNotBefore,continuationMs} from "./turn-taking";
 import {publicReleaseReady,isLiveNapster} from "./public-execution";
 import {pitchCaptureAllowance,extensionTiming,pitchTailSeconds,pinnedSpeechGrace,protectedSpeechDeadline,pinnedChallengeReserve,extendedPitchBoundary} from "./duration-policy";
@@ -336,4 +337,14 @@ export async function markVerdictFinish(owner:string,id:string,version:number,ke
  return withDatabase(db=>db.transaction(async tx=>{const s=await locked(tx,owner,id,version,key);idle(s,"verdict");withinStage(s);const {p,e}=endingContext(s);if(!p.allowVoiceDecision||e.phase!=="decision"||e.id!==endingId)throw Error("No current voice decision");
  return event(tx,s,key,"verdict_voice_finished",{status:"ending",processingState:"finalizing",terminationReason:"verdict_voice_finished"},{source:voice.source,utterance:voice.utterance.slice(0,500)});
  }));
+}
+
+// Preview-only pinned experiment. Browser observations can borrow bounded time, never increase the active or outer reservation.
+export async function holdTrialTurn(owner:string,id:string,connection:string,stage:"pitch"|"improvement",expected:string,reason:"user_speech"|"boss_speech"|"pending_audio"){
+ const result=await withDatabase(db=>db.transaction(async tx=>{const s=await locked(tx,owner,id,undefined,"turn-hold:"+stage+":"+expected);const c=s.configSnapshot as {timingTrial?:string};if(c.timingTrial!=="bounded-turn-v1"||!isLiveNapster(s)||s.providerConnectionId!==connection||s.currentStage!==stage||s.processingState!=="idle"||s.stageDeadlineAt?.toISOString()!==expected)return null;
+ const ctx=s.contextState as {extensionDecision?:unknown;trialHolds?:Partial<Record<"pitch"|"improvement",number>>};if(ctx.extensionDecision)return null;const p=snapshot(s),count=ctx.trialHolds?.[stage]??0,grace=pinnedSpeechGrace(s.configSnapshot),tail=stage==="pitch"?pitchTailSeconds(p.meetingPolicy,p.reservationPolicy.finalizationReserveSeconds,grace,pinnedChallengeReserve(s.configSnapshot)):p.reservationPolicy.finalizationReserveSeconds+p.meetingPolicy.verdictSeconds+p.meetingPolicy.assessmentHardTimeoutSeconds+(endingPolicy(s.configSnapshot)?.decisionSeconds??0)+grace;
+ const next=trialHoldDeadline({now:Date.now(),deadline:Date.parse(expected),activeEnd:activeLimit(s).getTime(),tailSeconds:tail,count});if(next===null)return null;
+ const [g]=await tx.select().from(appConfig).where(eq(appConfig.id,"global"));const allocation=schedulerLedger(g?.usagePolicy).allocations[s.id];if(!allocation||allocation.closed||allocation.unused<20)return null;
+ const target=new Date(next-Math.min(6000,grace*1000)).toISOString();return event(tx,s,"turn-hold:"+stage+":"+expected,"conversational_deadline_extended",{stageDeadlineAt:new Date(next),contextState:{...s.contextState as object,stageTargetAt:target,...(stage==="pitch"?{pitchBoundaryPendingAt:target}:{}),trialHolds:{...ctx.trialHolds,[stage]:count+1}}},{reason,previousDeadline:expected,deadline:new Date(next).toISOString(),count:count+1});}));
+ if(!result)return {extended:false};await protectStage(result,owner);return {extended:true,deadline:result.stageDeadlineAt!.toISOString()};
 }
