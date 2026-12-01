@@ -9,7 +9,7 @@ import {withDatabase} from "@/integrations/database/transaction.server";
 import {sessions,sessionEvents,sessionMessages,proposalRevisions,assessments,contributions,researchFindings,evaluationReports,users,appConfig} from "@/integrations/database/schema";
 import {proposalSchema,applyAcceptedChanges,runtimeRubricSchema} from "@/modules/evaluation/engine";
 import {endingPolicy} from "@/config/ending-policy";
-import {readEndingState,conclusionState,nextDecision,challengeAvailable,spentChallenge,challengeRequestSchema,type EndingState} from "./ending-state";
+import {readEndingState,conclusionState,conclusionDeadline,nextDecision,challengeAvailable,spentChallenge,challengeRequestSchema,type EndingState} from "./ending-state";
 import {stageOptionalActionAllowed} from "@/config/stage-plan";
 import {runtimeStageActions} from "./runtime-actions";
 import {planExtensionDecision,decisionWindow,type ExtensionDecision,type WarningObservation} from "./compact-policy";
@@ -185,7 +185,7 @@ export async function enterVerdict(owner:string,id:string,version:number,key:str
  const [final]=await tx.select().from(assessments).where(and(eq(assessments.sessionId,id),eq(assessments.phase,"final"))).orderBy(desc(assessments.revisionNo)).limit(1);if(!final?.finalizedAt)throw Error("Final assessment required");
  // Existing immutable publications keep their original ending semantics and are never superseded.
  if(report)return event(tx,s,key,"stage_entered",{currentStage:"verdict",processingState:"idle",processingDeadlineAt:null,stageDeadlineAt:deadline(s,snapshot(s).meetingPolicy.verdictSeconds)});
- const now=Date.now(),until=Math.min(now+(snapshot(s).meetingPolicy.verdictSeconds+pinnedSpeechGrace(s.configSnapshot))*1000,activeLimit(s).getTime()-(snapshot(s).reservationPolicy.finalizationReserveSeconds+policy.decisionSeconds)*1000);
+ const now=Date.now(),until=conclusionDeadline(now,activeLimit(s).getTime(),snapshot(s).reservationPolicy.finalizationReserveSeconds,policy.decisionSeconds);
  if(until<=now)throw Error("No protected verdict window");
  const ending=conclusionState(key,now,until);
  return event(tx,s,key,"stage_entered",{currentStage:"verdict",processingState:"idle",processingDeadlineAt:null,stageDeadlineAt:new Date(until),contextState:{...s.contextState as object,ending,stageTargetAt:new Date(Math.min(until,now+snapshot(s).meetingPolicy.verdictSeconds*1000)).toISOString()}});
@@ -325,7 +325,7 @@ export async function finishChallengeRound(owner:string,id:string,version:number
  const persisted=!!latest?.finalizedAt&&latest.revisionNo===e.challenge.baseRevision+1&&(latest.challenge as {id?:string})?.id===e.challenge.id;
  if(revised!==persisted)throw Error("Challenge assessment state changed");
  const now=Date.now(),base={...e,usedMs:spentChallenge(e,now),challenge:undefined};
- const until=Math.min(now+snapshot(s).meetingPolicy.verdictSeconds*1000,endingCap(s)-p.decisionSeconds*1000);
+ const until=conclusionDeadline(now,activeLimit(s).getTime(),snapshot(s).reservationPolicy.finalizationReserveSeconds,p.decisionSeconds);
  const next=persisted&&until>now?conclusionState(key,now,until,base):nextDecision(base,key,now,endingCap(s),p);
  if(!next)throw Error("Ending reserve elapsed");
  return event(tx,s,key,persisted?"challenge_reassessment_completed":"challenge_resolved_without_revision",{processingState:"idle",processingDeadlineAt:null,stageDeadlineAt:new Date(next.deadline),contextState:{...s.contextState as object,ending:next,challengeReassessmentReason:null}},{challengeId:e.challenge.id,revisionNo:latest?.revisionNo??0});

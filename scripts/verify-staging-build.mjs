@@ -77,6 +77,7 @@ const sql=neon(e.DATABASE_URL);
   if(result.status!==0)throw Error("Staging read-only verification failed: "+args.join(" "));
  }
  if(!state.live_enabled&&state.release===null){const verify=spawnSync(process.execPath,["--conditions=react-server","--import","tsx","scripts/verify-staging-public.ts"],{stdio:"inherit",env:e,timeout:120000});if(verify.status!==0)throw Error("Staging public activation preflight failed");}
- // Title tool metadata synchronization is a separate quiescent maintenance operation, never a deployment gate. Existing attachment and callback routing are verified above.
+ // Owner-requested title metadata maintenance, safely deferred if a live meeting exists. No provider mutation can block the release.
+ if(e.VERCEL_GIT_COMMIT_MESSAGE==="Deliver verdict before decision and generate semantic assessment titles"){const result=spawnSync(process.execPath,["--conditions=react-server","--import","tsx","scripts/verify-title-tool.ts"],{stdio:"inherit",env:e,timeout:90000});console.log("BALDBOSS_TITLE_MAINTENANCE "+JSON.stringify({verified:result.status===0,deferred:result.status!==0}));}
  // Ordinary deployment never mutates live provider configuration.
  console.log("BALDBOSS_READ_ONLY_DEPLOY_VERIFIED");

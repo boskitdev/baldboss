@@ -9,6 +9,9 @@ export const endingStateSchema=z.object({version:z.literal(1),id:z.string().min(
 export type EndingState=z.infer<typeof endingStateSchema>;
 export function readEndingState(context:unknown){return endingStateSchema.safeParse((context as {ending?:unknown})?.ending).data??null;}
 export function conclusionState(id:string,now:number,deadline:number,previous?:EndingState):EndingState{return {version:1,id,phase:"conclusion",count:previous?.count??0,usedMs:previous?.usedMs??0,openedAt:new Date(now).toISOString(),deadline:new Date(deadline).toISOString()};}
+// Verdict target is not proof of playback completion. Bound fallback by the reserved active window.
+export function conclusionDeadline(now:number,activeEnd:number,reserveSeconds:number,decisionSeconds:number){return Math.max(now,activeEnd-(reserveSeconds+decisionSeconds)*1000);}
+export function verdictPlaybackComplete(v:{openedAt:number;startedAt:number;endedAt:number;now:number;quietAt:number;talking:boolean;busy:boolean;completed:boolean}){return Number.isFinite(v.openedAt)&&v.startedAt>=v.openedAt&&v.endedAt>=v.startedAt&&v.quietAt>0&&v.now-Math.max(v.endedAt,v.quietAt)>=2500&&!v.talking&&!v.busy&&v.completed;}
 export function challengeAvailable(p:EndingPolicy,s:EndingState,now:number,activeDeadline:number,reserve:number,verdictSeconds:number,reassessmentSeconds:number){
  return p.challengesEnabled&&s.phase==="decision"&&s.count<p.maxChallenges&&now<Date.parse(s.deadline)&&p.maxAdditionalSeconds*1000-s.usedMs>=(p.challengeSeconds+reassessmentSeconds)*1000&&activeDeadline-now>=(p.challengeSeconds+reassessmentSeconds+p.decisionSeconds+reserve+verdictSeconds)*1000+1000;
 }

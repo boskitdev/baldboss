@@ -38,7 +38,7 @@ export const rubricSchema=z.object({id:z.uuid(),name:text,evaluationInstructions
 });
 export type RubricContext=z.infer<typeof rubricSchema>;
 export const assessmentItem=z.object({rubricItemId:z.uuid(),status:z.enum(["scored","unknown","insufficient_evidence","not_applicable"]),score:z.number().finite().min(0).max(100).nullable(),rationale:text,evidenceIds:z.array(z.uuid()).max(100)}).strict().refine(x=>x.status==="scored"?x.score!==null:x.score===null,"Score/status mismatch");
-export const assessmentSchema=z.object({phase:z.enum(["initial","final"]),items:z.array(assessmentItem).min(1).max(100)}).strict();
+export const assessmentSchema=z.object({phase:z.enum(["initial","final"]),items:z.array(assessmentItem).min(1).max(100),sessionTitle:z.string().max(100).optional()}).strict();
 export function validateAssessment(input:unknown,rubric:RubricContext,evidenceIds:ReadonlySet<string>){
  const value=assessmentSchema.parse(input),weights=new Map(rubric.items.map(i=>[i.id,i.weightBps])),seen=new Set<string>();let coverage=0,weighted=0;
  for(const i of value.items){const w=weights.get(i.rubricItemId);if(w===undefined||seen.has(i.rubricItemId))throw Error("Unknown or duplicate rubric item");seen.add(i.rubricItemId);if(i.evidenceIds.some(id=>!evidenceIds.has(id)))throw Error("Foreign evidence reference");if(i.status==="scored"&&i.score!==null){coverage+=w;weighted+=w*i.score;}}

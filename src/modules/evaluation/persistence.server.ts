@@ -10,6 +10,7 @@ import {endingPolicy} from "@/config/ending-policy";
 import {activeLimit} from "../sessions/meeting-clock";
 import { evaluate,runtimeRubricSchema,proposalSchema } from "./engine";
 import {protectEvidenceCoverage} from "./evidence-integrity";
+import {semanticTitle} from "../sessions/title-policy";
 export async function persistAssessment(ownerId:string,sessionId:string,expectedVersion:number,input:unknown,invocationId?:string,watchdogFallback=false){
  const inputHash=invocationId?createHash("sha256").update(JSON.stringify(assessmentSchema.parse(input))).digest("hex"):null;
  return withDatabase(db=>db.transaction(async tx=>{
@@ -57,10 +58,11 @@ export async function persistAssessment(ownerId:string,sessionId:string,expected
  }
  if(phase==="final"&&!challenge&&pending){const prior=new Map(pending.result.items.map(i=>[i.rubricItemId,i]));result=evaluate({phase,items:result.items.map(i=>{const old=prior.get(i.rubricItemId);return old?.score!=null?old:i.score===null&&old?old:i;})},snapshot.rubric,allowed);}
  if(phase==="final"&&!challenge&&!pending&&!watchdogFallback&&invocationId&&result.coverageBps<10000&&s.processingDeadlineAt.getTime()-Date.now()>=6000){await tx.update(sessions).set({contextState:{...s.contextState as object,pendingFinalAssessment:{invocationId,inputHash,result}},rowVersion:s.rowVersion+1,updatedAt:new Date()}).where(eq(sessions.id,s.id));return {...result,retryRequired:true as const};}
+ const candidateTitle=invocationId&&!challenge&&(!s.title||s.title==="Idea evaluation")?semanticTitle(submitted.sessionTitle):null;
  const now=new Date();const [a]=await tx.insert(assessments).values({sessionId:s.id,rubricVersionId:s.rubricVersionId,proposalRevisionId:revision.id,phase,revisionNo,challenge:challenge?{...challenge,reassessmentReason:(s.contextState as {challengeReassessmentReason?:string}).challengeReassessmentReason??"",previousAssessmentId:existing!.id}:null,status:result.status,score:result.score?.toFixed(2),coverageBps:result.coverageBps,verdictCode:result.verdict,attemptCount:pending&&!watchdogFallback?2:1,finalizedAt:now}).returning();
  await tx.insert(assessmentItems).values(result.items.map(i=>({assessmentId:a.id,rubricVersionId:s.rubricVersionId,rubricItemId:i.rubricItemId,status:i.status,score:i.score?.toFixed(2),rationale:i.rationale,evidenceRefs:i.evidenceIds})));
  await tx.insert(sessionEvents).values({sessionId:s.id,sequence:s.nextTimelineSequence,eventType:challenge?"challenge_assessment_completed":phase+"_assessment_completed",stage:s.currentStage,processingState:s.processingState,idempotencyKey:"assessment:"+phase+(revisionNo?":"+revisionNo:""),providerEventId:invocationId,payload:{assessmentId:a.id,revisionNo,coverageBps:result.coverageBps,...(invocationId?{inputHash,result}:{})},occurredAt:now});
- await tx.update(sessions).set({contextState:{...s.contextState as object,pendingFinalAssessment:null},rowVersion:s.rowVersion+1,nextTimelineSequence:s.nextTimelineSequence+1n,updatedAt:now}).where(eq(sessions.id,s.id));
+ await tx.update(sessions).set({...(candidateTitle?{title:candidateTitle}:{}),contextState:{...s.contextState as object,pendingFinalAssessment:null,...(candidateTitle?{titleRevision:{count:1,lastUserAt:now.getTime()},titleSource:"assessment_metadata"}:{})},rowVersion:s.rowVersion+1,nextTimelineSequence:s.nextTimelineSequence+1n,updatedAt:now}).where(eq(sessions.id,s.id));
  return result;
  }));
 }

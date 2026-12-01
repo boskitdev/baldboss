@@ -18,8 +18,8 @@
     }
   },
   "submit_assessment": {
-    "description": "Submit candidate results only during the authorized assessment phase, using every pinned criterion and frozen evidence. Unknown scores are null. No official verdict until validated. Use the committed result and returned stage guidance to continue the native conversational turn. Do not wait for an independent application speech command.",
-    "prompt": "Submit candidate results only during the authorized assessment phase, using every pinned criterion and frozen evidence. Unknown scores are null. No official verdict until validated. Use the committed result and returned stage guidance to continue the native conversational turn. Do not wait for an independent application speech command.",
+    "description": "Submit candidate results only during the authorized assessment phase, using every pinned criterion and frozen evidence. Unknown scores are null. No official verdict until validated. Use the committed result and returned stage guidance to continue the native conversational turn. Do not wait for an independent application speech command. If sessionTitle is missing, include a short descriptive noun phrase in sessionTitle in this same call, never an utterance.",
+    "prompt": "Submit candidate results only during the authorized assessment phase, using every pinned criterion and frozen evidence. Unknown scores are null. No official verdict until validated. Use the committed result and returned stage guidance to continue the native conversational turn. Do not wait for an independent application speech command. If sessionTitle is missing, include a short descriptive noun phrase in sessionTitle in this same call, never an utterance.",
     "parameters": {
       "type": "object",
       "properties": {
@@ -80,6 +80,11 @@
               "evidenceIds"
             ]
           }
+        },
+        "sessionTitle": {
+          "type": "string",
+          "maxLength": 100,
+          "description": "If sessionTitle is missing, supply a short semantic noun-phrase title (3–8 words) for the ORIGINAL idea, in the meeting language. Never copy a founder sentence or greeting. Example: AI Feedback for Startup Ideas."
         }
       },
       "required": [

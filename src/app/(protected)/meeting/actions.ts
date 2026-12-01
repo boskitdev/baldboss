@@ -64,9 +64,10 @@ export async function reconcileInterruptedMeeting(id:string,connectionId:string)
 
 export async function confirmPitchWarning(id:string,decisionId:string,observation:"matched_caption"|"adjacent_speech"|"bounded_fallback"){const u=await requireUser();await assertMeetingRequest();const s=await requireSessionOwner(z.uuid().parse(id));const d=z.string().min(1).max(100).parse(decisionId);const o=z.enum(["matched_caption","adjacent_speech","bounded_fallback"]).parse(observation);const current=(s.contextState as {extensionDecision?:import("@/modules/sessions/compact-policy").ExtensionDecision}).extensionDecision;if(current?.id===d&&current.state==="awaiting")return {decision:current,rowVersion:s.rowVersion};try{await acknowledgePitchWarning(u.id,s.id,s.rowVersion,"warning:"+d,d,o);}catch{/* The watchdog or an explicit decision may already have won. */}const next=await requireSessionOwner(s.id);return {decision:(next.contextState as {extensionDecision?:import("@/modules/sessions/compact-policy").ExtensionDecision}).extensionDecision??null,rowVersion:next.rowVersion};}
 
-export async function observeVerdictConclusion(id:string,endingId:string,observation:"adjacent_speech"|"bounded_fallback"){
+export async function observeVerdictConclusion(id:string,endingId:string,observation:"adjacent_speech"|"bounded_fallback",connectionId?:string){
  const u=await requireUser();await assertMeetingRequest();const s=await requireSessionOwner(z.uuid().parse(id)),e=readEndingState(s.contextState);
  if(e?.id!==endingId||e.phase!=="conclusion")return;
+ if(isLiveNapster(s)&&(observation!=="adjacent_speech"||!connectionId||s.providerConnectionId!==connectionId||s.status!=="active"))throw Error("Bound playback completion required");
  try{await openVerdictDecision(u.id,s.id,s.rowVersion,"conclusion:"+endingId,endingId,z.enum(["adjacent_speech","bounded_fallback"]).parse(observation));}catch(err){const fresh=await requireSessionOwner(s.id),current=readEndingState(fresh.contextState);if(current?.id===endingId&&current.phase==="conclusion"&&fresh.status==="active")throw err;}
 }
 export async function challengeVerdict(id:string,endingId:string,key:string){
