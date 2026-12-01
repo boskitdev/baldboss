@@ -7,7 +7,7 @@ export const providerStageTransition=z.object({reason:z.string().trim().min(1).m
 export const flatTransition=z.object({reason:text,proposalSummary:text,proposalFields:z.array(z.object({key:z.string().regex(/^[a-zA-Z0-9_-]{1,100}$/).refine(k=>!["__proto__","constructor","prototype"].includes(k)),value:text}).strict()).max(12).optional()}).strict().refine(v=>new Set((v.proposalFields??[]).map(f=>f.key)).size===(v.proposalFields??[]).length,"Duplicate proposal field");
 export const stageTransitionSchema=z.union([legacyTransition,flatTransition]).transform(v=>"proposalSummary" in v?{reason:v.reason,proposal:{summary:v.proposalSummary,fields:Object.fromEntries((v.proposalFields??[]).map(f=>[f.key,f.value]))}}:v);
 export const toolRegistry={
- get_session_state:noArgs,get_evaluation_rubric:noArgs,
+ get_session_state:noArgs,get_evaluation_rubric:noArgs,set_session_title:z.object({title:z.string().trim().min(3).max(100).refine(v=>!/[\r\n\x00-\x1f]/.test(v),"Single line title required")}).strict(),
  update_context:z.object({key:z.string().min(1).max(140),value:text,state:z.enum(["missing","collected","researching","unknown","not_applicable"]).optional()}).strict(),
  record_evidence:researchSchema.strict(),
  request_stage_transition:stageTransitionSchema,

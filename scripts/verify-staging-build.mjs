@@ -17,13 +17,15 @@ if(e.VERCEL_ENV==="preview"&&e.VERCEL_GIT_COMMIT_REF==="product-completion"&&e.B
  const [state]=await testSql`SELECT live_enabled,reserve_reserved_microusd,(SELECT count(*)::int FROM sessions WHERE config_snapshot->>'providerMode'='napster' AND provider_connection_id IS NOT NULL AND NOT (provider_connection_id ~ '^fixture-watchdog-[0-9a-f-]{36}$' AND status='completed' AND reconciled_at IS NOT NULL AND charged_cost_microusd=0)) AS provider_sessions,(SELECT count(*)::int FROM sessions WHERE budget_pool='reserve' AND reconciled_at IS NULL) AS unresolved FROM app_config WHERE id='global'`;
  if(!state||state.live_enabled||state.provider_sessions!==0||state.unresolved!==0||String(state.reserve_reserved_microusd)!=="0")throw Error("Test branch contains live exposure");
  console.log("BALDBOSS_VOICE_ISOLATED_TEST_TARGET verified");
- for(const [cmd,args] of [["npm",["test","--","--no-file-parallelism"]],["npm",["run","db:verify"]]]){
+ for(const [cmd,args] of [["npm",["run","typecheck"]],["npm",["test","--","--no-file-parallelism"]],["npm",["run","db:verify"]]]){
   const result=spawnSync(cmd,args,{stdio:"inherit",env:{...e,BALDBOSS_RUN_DB_TESTS:"1",BALDBOSS_LIVE_STAGING:"0"}});
   if(result.status!==0)throw Error("Isolated DB regression failed");
  }
  const browser=spawnSync(process.execPath,["scripts/verify-meeting-browser.mjs"],{stdio:"inherit",env:{PATH:e.PATH,HOME:e.HOME,TMPDIR:e.TMPDIR??"/tmp"},timeout:180000});
  if(browser.status!==0)throw Error("Shared workspace browser verification failed");
  const catalogBrowser=spawnSync(process.execPath,["scripts/verify-catalog-browser.mjs"],{stdio:"inherit",env:{PATH:e.PATH,HOME:e.HOME,TMPDIR:e.TMPDIR??"/tmp"},timeout:120000});if(catalogBrowser.status!==0)throw Error("Catalog browser verification failed");
+ // Retain the existing release gate; whole-repository lint is diagnostic until pre-existing lint debt is resolved.
+ const lint=spawnSync("npm",["run","lint"],{stdio:"inherit",env:{...e,BALDBOSS_RUN_DB_TESTS:"0",BALDBOSS_LIVE_STAGING:"0"},timeout:180000});console.log("BALDBOSS_CONTINUITY_LINT "+JSON.stringify({status:lint.status,baselineDebt:true}));if(lint.error)throw lint.error;
  process.exit(0);
 }
 
