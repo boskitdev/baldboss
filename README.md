@@ -88,7 +88,7 @@ For a closer look at the application structure, session lifecycle, and integrati
 
 ## Getting Started
 
-For the hosted experience, visit [baldboss.vercel.app](https://baldboss.vercel.app), sign in, and choose a Boss from the Boardroom. Live meetings are subject to available allowance, capacity, and provider availability.
+Visit [baldboss.vercel.app](https://baldboss.vercel.app) to explore the platform. Live meetings are currently available only to accounts with a granted meeting allowance.
 
 ### Local development
 
