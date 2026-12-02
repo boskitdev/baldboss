@@ -1,9 +1,23 @@
-# AI-assisted development disclosure (release candidate)
+# AI-Assisted Development Disclosure
 
-BaldBoss was designed and implemented with extensive AI assistance, including architecture discussion, code generation, test development, debugging, documentation and deployment assistance. The entrant supplied the product direction, architecture constraints, feature decisions and spending/security requirements. The entrant should review and confirm this disclosure and the final submission before publication.
+BaldBoss was created for the Napster API Ignite Hackathon with extensive AI-assisted development.
 
-At runtime the intended AI conversation and avatar use the Napster Omniagent API. The application validates structured criterion assessments and computes weighted scores deterministically; it does not treat an unvalidated agent score as official. Real live provider evaluation is not yet accepted. Synthetic fixtures are used for isolated regression tests and are not claimed as genuine user meetings or provider output.
+## Development
 
-Do not submit a fabricated demo or claim that AI-generated results were obtained from a live session when they were not.
+The project owner defined the product direction, evaluation workflow, user experience, configuration model, and operational constraints. AI assistance was used throughout the development process, including architectural planning, code generation and revision, database design, integration work, debugging, automated tests, documentation, and deployment support. The project owner directed feature decisions and conducted live product testing.
 
-Signed external scheduler delivery and provider tool registration have been verified independently; actual tool invocation, voice interaction, research and assessment output remain unaccepted. No simulated interaction is represented as a real meeting.
+## AI in the Product
+
+At runtime, BaldBoss uses the Napster API and Companion SDK for conversational avatars, real-time voice interaction, agent behavior, native research where enabled, and tool calling.
+
+BaldBoss provides the application layer around those conversations: configurable personas and weighted rubrics, session orchestration, context persistence, authenticated tools, proposal revisions, assessment validation, scoring, and reporting. AI agents generate criterion-level assessment inputs; the application validates them and calculates weighted scores deterministically rather than accepting an arbitrary overall score.
+
+## Demonstration and Limitations
+
+The hosted application uses real Napster-powered meetings. Live development sessions have demonstrated voice conversations, automatic meeting titles, persisted conversation observations, initial and final assessments, contribution acceptance, research source reporting, and completed evaluation reports.
+
+These demonstrations do not guarantee successful completion or complete evidence in every meeting. Speech recognition and native research depend on provider behavior, reported sources are not independently verified by default, and incomplete evaluations are represented as such.
+
+Synthetic fixtures used for isolated automated tests are separate from genuine live meetings and are not presented as real provider output.
+
+See the [README](README.md) and [system architecture](ARCHITECTURE.md) for more information about the application and its integration boundaries.
