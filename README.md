@@ -132,7 +132,7 @@ Use a dedicated, isolated database branch for integration testing. Never run tes
 
 ## About the Project
 
-BaldBoss was created for the Napster API Ignite Hackathon. It explores how conversational AI can become an active sparring partner rather than a passive assistant, combining the human feel of a live discussion with the structure of a repeatable evaluation process.
+BaldBoss uses the Napster API to turn conversational AI into an active sparring partner, combining natural, real-time discussions with structured evaluation to help founders challenge assumptions and develop stronger ideas.
 
 The project was developed with extensive AI assistance across architecture, implementation, debugging, testing, and documentation. See [AI_DISCLOSURE.md](AI_DISCLOSURE.md) for the development disclosure.
 
